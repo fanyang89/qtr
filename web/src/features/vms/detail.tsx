@@ -1,17 +1,29 @@
 import { useEffect, useState } from 'react'
 import axios from 'axios'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link } from '@tanstack/react-router'
-import { ArrowLeft, Disc3, MonitorPlay, Plus, Unplug } from 'lucide-react'
+import { Link, useNavigate } from '@tanstack/react-router'
+import {
+  ArrowLeft,
+  Disc3,
+  MonitorPlay,
+  Play,
+  Plus,
+  Power,
+  Square,
+  Trash2,
+  Unplug,
+} from 'lucide-react'
 import { toast } from 'sonner'
 import {
   attachDisk,
   addCdromTray,
+  deleteVm,
   detachDisk,
   ejectCdromMedia,
   getDisks,
   getIsos,
   getVm,
+  postVmAction,
   removeCdromTray,
   setCdromMedia,
   type ManagedImage,
@@ -102,14 +114,7 @@ export function VmDetail({ name }: { name: string }) {
                   {vm.id ?? 'inactive domain'}
                 </p>
               </div>
-              {vm.vnc && vm.state === 'running' && (
-                <Button asChild>
-                  <Link to='/vms/$name/console' params={{ name }}>
-                    <MonitorPlay className='size-4' />
-                    Open Console
-                  </Link>
-                </Button>
-              )}
+              <VmActions name={name} state={vm.state} vnc={vm.vnc} />
             </div>
 
             <div className='grid gap-8 lg:grid-cols-2'>
@@ -155,6 +160,172 @@ export function VmDetail({ name }: { name: string }) {
         )}
       </Main>
     </>
+  )
+}
+
+const ACTIVE_STATES = ['running', 'blocked', 'paused']
+const ACTION_RESULTS = {
+  start: 'started',
+  shutdown: 'is shutting down',
+  destroy: 'was powered off',
+} as const
+
+export function VmActions({
+  name,
+  state,
+  vnc,
+}: {
+  name: string
+  state: VmSummary['state']
+  vnc: boolean
+}) {
+  const queryClient = useQueryClient()
+  const navigate = useNavigate()
+  const [forceOffOpen, setForceOffOpen] = useState(false)
+  const [deleteOpen, setDeleteOpen] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const active = ACTIVE_STATES.includes(state)
+  const action = useMutation({
+    mutationFn: (verb: 'start' | 'shutdown' | 'destroy') =>
+      postVmAction(name, verb),
+    onMutate: () => setError(null),
+    onSuccess: async (_, verb) => {
+      await queryClient.invalidateQueries({ queryKey: ['vms'] })
+      setForceOffOpen(false)
+      toast.success(`VM ${name} ${ACTION_RESULTS[verb]}`)
+    },
+    onError: (actionError) =>
+      setError(errorDetail(actionError, 'The request failed.')),
+  })
+  const remove = useMutation({
+    mutationFn: () => deleteVm(name),
+    onSuccess: async () => {
+      queryClient.removeQueries({ queryKey: ['vms', name] })
+      await queryClient.invalidateQueries({ queryKey: ['vms'] })
+      toast.success(`VM ${name} deleted`)
+      navigate({ to: '/vms' })
+    },
+    onError: (removeError) =>
+      setError(errorDetail(removeError, 'VM deletion failed.')),
+  })
+  const pendingVerb = action.isPending ? action.variables : undefined
+
+  return (
+    <div className='flex flex-col items-start gap-2 sm:items-end'>
+      <div className='flex flex-wrap items-center gap-2'>
+        {vnc && state === 'running' && (
+          <Button asChild>
+            <Link to='/vms/$name/console' params={{ name }}>
+              <MonitorPlay className='size-4' />
+              Open Console
+            </Link>
+          </Button>
+        )}
+        {state === 'shutoff' && (
+          <Button
+            disabled={action.isPending}
+            onClick={() => action.mutate('start')}
+          >
+            {pendingVerb === 'start' ? (
+              'Starting…'
+            ) : (
+              <>
+                <Play className='size-4' />
+                Start
+              </>
+            )}
+          </Button>
+        )}
+        {state === 'running' && (
+          <Button
+            variant='outline'
+            disabled={action.isPending}
+            onClick={() => action.mutate('shutdown')}
+          >
+            {pendingVerb === 'shutdown' ? (
+              'Shutting down…'
+            ) : (
+              <>
+                <Power className='size-4' />
+                Shutdown
+              </>
+            )}
+          </Button>
+        )}
+        {active && (
+          <Button
+            variant='outline'
+            className='text-destructive'
+            onClick={() => {
+              setError(null)
+              setForceOffOpen(true)
+            }}
+          >
+            <Square className='size-4' />
+            Force power off
+          </Button>
+        )}
+        <Button
+          variant='ghost'
+          onClick={() => {
+            setError(null)
+            setDeleteOpen(true)
+          }}
+        >
+          <Trash2 className='size-4' />
+          Delete
+        </Button>
+      </div>
+      {!forceOffOpen && !deleteOpen && error && (
+        <p role='alert' className='text-sm text-destructive'>
+          {error}
+        </p>
+      )}
+
+      <ConfirmDialog
+        open={forceOffOpen}
+        onOpenChange={(open) =>
+          !open && !action.isPending && setForceOffOpen(open)
+        }
+        title={`Force power off ${name}?`}
+        desc='The VM loses power immediately. Data that the guest has not written to disk is lost.'
+        confirmText='Force power off'
+        destructive
+        isLoading={pendingVerb === 'destroy'}
+        handleConfirm={() => action.mutate('destroy')}
+      >
+        {error && (
+          <p role='alert' className='text-sm text-destructive'>
+            {error}
+          </p>
+        )}
+      </ConfirmDialog>
+      <ConfirmDialog
+        open={deleteOpen}
+        onOpenChange={(open) =>
+          !open && !remove.isPending && setDeleteOpen(open)
+        }
+        title={`Delete ${name}?`}
+        desc='This will undefine the VM from libvirt. The disk files will be kept.'
+        confirmText='Delete'
+        destructive
+        disabled={active}
+        isLoading={remove.isPending}
+        handleConfirm={() => remove.mutate()}
+      >
+        {/* A disabled button ignores pointer events here, so its title cannot explain the block. */}
+        {active && (
+          <p className='text-sm text-muted-foreground'>
+            This VM is active. Shut it down before deleting it.
+          </p>
+        )}
+        {error && (
+          <p role='alert' className='text-sm text-destructive'>
+            {error}
+          </p>
+        )}
+      </ConfirmDialog>
+    </div>
   )
 }
 

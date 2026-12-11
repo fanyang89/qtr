@@ -1,32 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import axios from 'axios'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import {
-  MonitorPlay,
-  MoreHorizontal,
-  Play,
-  Plus,
-  Power,
-  Search,
-  Server,
-  Square,
-  Trash2,
-} from 'lucide-react'
+import { MonitorPlay, Play, Plus, Power, Search, Server } from 'lucide-react'
 import { toast } from 'sonner'
-import {
-  deleteVm,
-  getVms,
-  postVmAction,
-  type VmLifecycleAction,
-  type VmSummary,
-} from '@/lib/api'
+import { getVms, postVmAction, type VmSummary } from '@/lib/api'
 import { Button } from '@/components/ui/button'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
 import {
   Table,
@@ -36,7 +15,6 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
-import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
 import { PageHeading } from '@/components/page-heading'
@@ -51,8 +29,7 @@ import {
 const EMPTY_VMS: VmSummary[] = []
 
 export function VmDashboard() {
-  const queryClient = useQueryClient()
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, error } = useQuery({
     queryKey: ['vms'],
     queryFn: getVms,
     refetchInterval: 2000,
@@ -67,7 +44,6 @@ export function VmDashboard() {
     latestMetricsRef.current = vmMetricsByName(vms)
   }, [vms])
   const [search, setSearch] = useState('')
-  const [deleteTarget, setDeleteTarget] = useState<VmSummary | null>(null)
 
   const filteredVms = useMemo(() => {
     const term = search.toLowerCase()
@@ -79,29 +55,6 @@ export function VmDashboard() {
         (vm.network?.toLowerCase().includes(term) ?? false)
     )
   }, [vms, search])
-
-  const actionMutation = useMutation({
-    mutationFn: ({
-      name,
-      action,
-    }: {
-      name: string
-      action: VmLifecycleAction
-    }) => postVmAction(name, action),
-    onSuccess: async (_, { action }) => {
-      await queryClient.invalidateQueries({ queryKey: ['vms'] })
-      toast.success(`VM ${action} queued`)
-    },
-  })
-
-  const deleteMutation = useMutation({
-    mutationFn: (name: string) => deleteVm(name),
-    onSuccess: async (_, name) => {
-      await queryClient.invalidateQueries({ queryKey: ['vms'] })
-      toast.success(`VM ${name} deleted`)
-      setDeleteTarget(null)
-    },
-  })
 
   return (
     <>
@@ -143,43 +96,31 @@ export function VmDashboard() {
                 <TableHead>Resources</TableHead>
                 <TableHead>Utilization</TableHead>
                 <TableHead>Network</TableHead>
-                <TableHead>Console</TableHead>
-                <TableHead className='w-12' />
+                <TableHead>Actions</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {isLoading ? (
-                <TableRow>
-                  <TableCell
-                    colSpan={7}
-                    className='h-24 text-center text-muted-foreground'
-                  >
-                    Loading VMs...
-                  </TableCell>
-                </TableRow>
+                <Message>Loading VMs...</Message>
+              ) : isError && !data ? (
+                <Message>
+                  <span>Could not load virtual machines.</span>
+                  <span className='block text-destructive'>
+                    {errorDetail(error, 'No reason was returned.')}
+                  </span>
+                </Message>
               ) : filteredVms.length === 0 ? (
-                <TableRow>
-                  <TableCell
-                    colSpan={7}
-                    className='h-24 text-center text-muted-foreground'
-                  >
-                    No virtual machines found.
-                  </TableCell>
-                </TableRow>
+                <Message>
+                  {vms.length
+                    ? `No virtual machines match "${search}".`
+                    : 'No virtual machines found.'}
+                </Message>
               ) : (
                 filteredVms.map((vm) => (
                   <VmRow
                     key={vm.name}
                     vm={vm}
                     previousMetrics={previousMetrics.get(vm.name)}
-                    onAction={(name, action) =>
-                      actionMutation.mutate({ name, action })
-                    }
-                    onDelete={setDeleteTarget}
-                    actionPending={
-                      actionMutation.isPending &&
-                      actionMutation.variables?.name === vm.name
-                    }
                   />
                 ))
               )}
@@ -187,37 +128,54 @@ export function VmDashboard() {
           </Table>
         </div>
       </Main>
-
-      <ConfirmDialog
-        open={deleteTarget !== null}
-        onOpenChange={(open) => !open && setDeleteTarget(null)}
-        title={`Delete ${deleteTarget?.name}?`}
-        desc='This will undefine the VM from libvirt. The disk files will be kept.'
-        destructive
-        isLoading={deleteMutation.isPending}
-        handleConfirm={() => {
-          if (deleteTarget) deleteMutation.mutate(deleteTarget.name)
-        }}
-      />
     </>
   )
+}
+
+function Message({ children }: { children: React.ReactNode }) {
+  return (
+    <TableRow>
+      <TableCell colSpan={6} className='h-24 text-center text-muted-foreground'>
+        {children}
+      </TableCell>
+    </TableRow>
+  )
+}
+
+function errorDetail(error: unknown, fallback: string): string {
+  const detail = axios.isAxiosError(error) ? error.response?.data?.detail : null
+  return typeof detail === 'string' ? detail : fallback
 }
 
 function VmRow({
   vm,
   previousMetrics,
-  onAction,
-  onDelete,
-  actionPending,
 }: {
   vm: VmSummary
   previousMetrics?: VmMetricSnapshot
-  onAction: (name: string, action: VmLifecycleAction) => void
-  onDelete: (vm: VmSummary) => void
-  actionPending: boolean
 }) {
+  const queryClient = useQueryClient()
+  const [error, setError] = useState<string | null>(null)
+  // One mutation per row: a shared mutation drops the callbacks of an earlier
+  // in-flight action as soon as another row starts one.
+  const action = useMutation({
+    mutationFn: (verb: 'start' | 'shutdown') => postVmAction(vm.name, verb),
+    onMutate: () => setError(null),
+    onSuccess: async (_, verb) => {
+      await queryClient.invalidateQueries({ queryKey: ['vms'] })
+      toast.success(
+        verb === 'start'
+          ? `VM ${vm.name} started`
+          : `VM ${vm.name} is shutting down`
+      )
+    },
+    onError: (actionError) =>
+      setError(errorDetail(actionError, 'The request failed.')),
+  })
   const metrics = vmRuntimeMetrics(vm, previousMetrics)
-  const consoleReady = vm.vnc && vm.state === 'running'
+  const running = vm.state === 'running'
+  const consoleReady = running && vm.vnc
+  const pendingVerb = action.isPending ? action.variables : undefined
 
   return (
     <TableRow>
@@ -247,75 +205,66 @@ function VmRow({
       </TableCell>
       <TableCell>{vm.network ?? '-'}</TableCell>
       <TableCell>
-        {consoleReady ? (
-          <Button variant='outline' size='sm' asChild>
-            <Link to='/vms/$name/console' params={{ name: vm.name }}>
-              <MonitorPlay className='size-4' />
-              Console
-            </Link>
-          </Button>
-        ) : (
-          <Button
-            variant='outline'
-            size='sm'
-            disabled
-            title={vm.vnc ? 'VM is not running' : 'VNC is disabled'}
-          >
-            <MonitorPlay className='size-4' />
-            Console
-          </Button>
-        )}
-      </TableCell>
-      <TableCell>
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
+        <div className='flex items-center gap-2'>
+          {vm.state === 'shutoff' ? (
             <Button
-              variant='ghost'
-              size='icon'
-              aria-label={`Actions for ${vm.name}`}
-              disabled={actionPending}
+              variant='outline'
+              size='sm'
+              disabled={action.isPending}
+              onClick={() => action.mutate('start')}
             >
-              <MoreHorizontal className='size-4' />
+              {pendingVerb === 'start' ? (
+                'Starting…'
+              ) : (
+                <>
+                  <Play className='size-4' />
+                  Start
+                </>
+              )}
             </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align='end'>
-            <DropdownMenuItem asChild disabled={!consoleReady}>
+          ) : consoleReady ? (
+            <Button variant='outline' size='sm' asChild>
               <Link to='/vms/$name/console' params={{ name: vm.name }}>
                 <MonitorPlay className='size-4' />
                 Console
               </Link>
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              disabled={vm.state === 'running'}
-              onClick={() => onAction(vm.name, 'start')}
+            </Button>
+          ) : (
+            <Button variant='outline' size='sm' asChild>
+              <Link to='/vms/$name' params={{ name: vm.name }}>
+                Details
+              </Link>
+            </Button>
+          )}
+          {running && (
+            <Button
+              variant='ghost'
+              size='sm'
+              disabled={action.isPending}
+              onClick={() => action.mutate('shutdown')}
             >
-              <Play className='size-4' />
-              Start
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              disabled={vm.state !== 'running'}
-              onClick={() => onAction(vm.name, 'shutdown')}
-            >
-              <Power className='size-4' />
-              Shutdown
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              variant='destructive'
-              disabled={vm.state !== 'running'}
-              onClick={() => onAction(vm.name, 'destroy')}
-            >
-              <Square className='size-4' />
-              Destroy
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              variant='destructive'
-              onClick={() => onDelete(vm)}
-            >
-              <Trash2 className='size-4' />
-              Delete
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
+              {pendingVerb === 'shutdown' ? (
+                'Shutting down…'
+              ) : (
+                <>
+                  <Power className='size-4' />
+                  Shutdown
+                </>
+              )}
+            </Button>
+          )}
+        </div>
+        {vm.state !== 'shutoff' && !vm.vnc && (
+          <p className='text-xs text-muted-foreground'>VNC disabled</p>
+        )}
+        {error && (
+          <p
+            role='alert'
+            className='mt-1 max-w-xs text-xs whitespace-normal text-destructive'
+          >
+            {error}
+          </p>
+        )}
       </TableCell>
     </TableRow>
   )
