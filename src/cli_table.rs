@@ -1,11 +1,9 @@
-use comfy_table::{Table, TableComponent, presets::NOTHING};
+use comfy_table::{LineStyle, Table, presets::NOTHING};
 
 pub fn print_table(headers: &[&str], rows: impl IntoIterator<Item = Vec<String>>) {
     let mut table = Table::new();
     table
-        .load_preset(NOTHING)
-        .set_style(TableComponent::HeaderLines, '═')
-        .set_style(TableComponent::MiddleHeaderIntersections, '═')
+        .load_style(NOTHING.header_separator(LineStyle::none().fill('═').junction('═')))
         .set_header(headers.to_vec());
 
     for row in rows {
