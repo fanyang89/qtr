@@ -5,10 +5,12 @@ import { userEvent } from 'vitest/browser'
 import {
   addCdromTray,
   attachDisk,
+  deleteVm,
   detachDisk,
   ejectCdromMedia,
   getDisks,
   getIsos,
+  postVmAction,
   removeCdromTray,
   setCdromMedia,
   type ManagedImage,
@@ -16,7 +18,7 @@ import {
   type VmCdrom,
   type VmDisk,
 } from '@/lib/api'
-import { VmCdroms, VmStorage } from './detail'
+import { VmActions, VmCdroms, VmStorage } from './detail'
 
 const managedDisk: ManagedImage = {
   id: 'data.qcow2',
@@ -63,6 +65,17 @@ vi.mock('@/lib/api', () => ({
   setCdromMedia: vi.fn(async () => ({ name: 'fedora', cdroms: [] })),
   ejectCdromMedia: vi.fn(async () => ({ name: 'fedora', cdroms: [] })),
   removeCdromTray: vi.fn(async () => ({ name: 'fedora', cdroms: [] })),
+  postVmAction: vi.fn(async () => undefined),
+  deleteVm: vi.fn(async () => undefined),
+}))
+
+const { navigate } = vi.hoisted(() => ({ navigate: vi.fn() }))
+
+vi.mock('@tanstack/react-router', () => ({
+  Link: ({ children }: { children: React.ReactNode }) => (
+    <a href='/'>{children}</a>
+  ),
+  useNavigate: () => navigate,
 }))
 
 function wrapper(children: React.ReactNode) {
@@ -164,5 +177,107 @@ describe('VM optical media management', () => {
       'fedora',
       'installer'
     )
+  })
+})
+
+describe('VM lifecycle actions', () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  test('starts a shut-off VM from the detail header', async () => {
+    const screen = await render(
+      wrapper(<VmActions name='fedora' state='shutoff' vnc />)
+    )
+    await userEvent.click(screen.getByRole('button', { name: 'Start' }))
+    expect(vi.mocked(postVmAction)).toHaveBeenCalledWith('fedora', 'start')
+    await expect
+      .element(screen.getByRole('button', { name: 'Force power off' }))
+      .not.toBeInTheDocument()
+  })
+
+  test('shuts down a running VM from the detail header', async () => {
+    const screen = await render(
+      wrapper(<VmActions name='fedora' state='running' vnc />)
+    )
+    await userEvent.click(screen.getByRole('button', { name: 'Shutdown' }))
+    expect(vi.mocked(postVmAction)).toHaveBeenCalledWith('fedora', 'shutdown')
+  })
+
+  test('does not force power off when cancelled', async () => {
+    const screen = await render(
+      wrapper(<VmActions name='fedora' state='paused' vnc />)
+    )
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Force power off' })
+    )
+    const dialog = screen.getByRole('alertdialog')
+    await expect
+      .element(dialog.getByRole('heading', { name: 'Force power off fedora?' }))
+      .toBeVisible()
+    await userEvent.click(dialog.getByRole('button', { name: 'Cancel' }))
+
+    expect(vi.mocked(postVmAction)).not.toHaveBeenCalled()
+  })
+
+  test('forces power off after confirmation', async () => {
+    const screen = await render(
+      wrapper(<VmActions name='fedora' state='paused' vnc />)
+    )
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Force power off' })
+    )
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Force power off' }).last()
+    )
+
+    expect(vi.mocked(postVmAction)).toHaveBeenCalledWith('fedora', 'destroy')
+  })
+
+  test('asks to shut down before deleting an active VM', async () => {
+    const screen = await render(
+      wrapper(<VmActions name='fedora' state='running' vnc />)
+    )
+    await userEvent.click(screen.getByRole('button', { name: 'Delete' }))
+
+    const dialog = screen.getByRole('alertdialog')
+    await expect
+      .element(
+        dialog.getByText('This VM is active. Shut it down before deleting it.')
+      )
+      .toBeVisible()
+    await expect
+      .element(dialog.getByRole('button', { name: 'Delete' }))
+      .toBeDisabled()
+    expect(vi.mocked(deleteVm)).not.toHaveBeenCalled()
+  })
+
+  test('returns to the VM list after deleting a shut-off VM', async () => {
+    const screen = await render(
+      wrapper(<VmActions name='fedora' state='shutoff' vnc />)
+    )
+    await userEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Delete' }).last())
+
+    await vi.waitFor(() => {
+      expect(vi.mocked(deleteVm)).toHaveBeenCalledWith('fedora')
+      expect(navigate).toHaveBeenCalledWith({ to: '/vms' })
+    })
+  })
+
+  test('stays on the VM page and shows the reason when deletion fails', async () => {
+    vi.mocked(deleteVm).mockRejectedValueOnce({
+      isAxiosError: true,
+      response: { data: { detail: 'storage is busy' } },
+    })
+    const screen = await render(
+      wrapper(<VmActions name='fedora' state='shutoff' vnc />)
+    )
+    await userEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Delete' }).last())
+
+    await expect
+      .element(screen.getByRole('alert'))
+      .toHaveTextContent('storage is busy')
+    await expect.element(screen.getByRole('alertdialog')).toBeVisible()
+    expect(navigate).not.toHaveBeenCalled()
   })
 })
