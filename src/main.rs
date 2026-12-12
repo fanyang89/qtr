@@ -2,7 +2,7 @@ use anyhow::Result;
 use clap::Parser;
 use qtr::{
     config::{Cli, Command},
-    disk, host, network, storage, vm, web,
+    disk, host, kernel, network, storage, vm, web,
 };
 
 fn main() -> Result<()> {
@@ -14,6 +14,13 @@ fn main() -> Result<()> {
         Command::Storage(args) => storage::run(args),
         Command::Net(args) => network::run(args),
         Command::Vm(args) => vm::run(args),
+        Command::Kernel { command } => match kernel::run(command) {
+            Ok(code) => std::process::exit(code),
+            Err(error) => {
+                eprintln!("Kernel run failed: {error:#}");
+                std::process::exit(128);
+            }
+        },
         Command::Web(args) => web::run(args),
     }
 }

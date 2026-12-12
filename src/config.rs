@@ -27,8 +27,67 @@ pub enum Command {
     #[command(about = "Manage regular QEMU virtual machines")]
     Vm(VmArgs),
 
+    /// Test or bisect a Linux guest kernel under virtme-ng.
+    Kernel {
+        #[command(subcommand)]
+        command: KernelCommand,
+    },
+
     #[command(about = "Serve the qtr Web UI and API")]
     Web(WebArgs),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum KernelCommand {
+    /// Continue an interrupted bisection using its frozen inputs.
+    Resume {
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Build a revision and run a guest shell test.
+    Test {
+        #[arg(long)]
+        rev: String,
+        #[command(flatten)]
+        args: KernelArgs,
+    },
+    /// Find the first revision that reproduces a guest regression.
+    Bisect {
+        #[arg(long)]
+        good: String,
+        #[arg(long)]
+        bad: String,
+        #[command(flatten)]
+        args: KernelArgs,
+    },
+}
+
+#[derive(Debug, Args)]
+pub struct KernelArgs {
+    /// Local Linux Git checkout.
+    #[arg(long)]
+    pub repo: PathBuf,
+    /// Baseline .config (defaults to a minimal virtme-ng guest config).
+    #[arg(long)]
+    pub config: Option<PathBuf>,
+    /// Guest shell script: exit 0 for good, 42 for bad, 125 to skip.
+    #[arg(long)]
+    pub test: PathBuf,
+    /// New directory outside the kernel checkout for builds and logs.
+    #[arg(long)]
+    pub out: PathBuf,
+    /// Shared ccache directory for GCC kernel builds.
+    #[arg(long)]
+    pub ccache_dir: Option<PathBuf>,
+    /// Parallel make jobs (defaults to available CPUs).
+    #[arg(short, long)]
+    pub jobs: Option<std::num::NonZeroUsize>,
+    /// Timeout in seconds per guest, including boot.
+    #[arg(long, default_value = "120")]
+    pub timeout: std::num::NonZeroU64,
+    /// Require all literal kernel console fragments during the test to vote bad (repeatable).
+    #[arg(long, value_name = "TEXT")]
+    pub console_match: Vec<String>,
 }
 
 #[derive(Debug, Args)]

@@ -8,6 +8,7 @@
 
 ## Operations
 
+- [Guest kernel bisection](guest-kernel-bisect.md): run a shell reproducer against Linux revisions with virtme-ng.
 - [Automated Fedora installation](fedora-installation.md): install Fedora Server from a local DVD ISO.
 - [External storage](external-storage.md): discover and connect iSCSI-backed volumes.
 - [Deployment](deployment.md): package qtr as an RPM and deploy it with systemd or Ansible.

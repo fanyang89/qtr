@@ -6,6 +6,7 @@ pub mod guest_agent;
 pub mod host;
 pub mod installer;
 pub mod jobs;
+pub mod kernel;
 mod libvirt;
 pub mod network;
 pub mod runs;
