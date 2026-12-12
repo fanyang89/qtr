@@ -55,6 +55,24 @@ describe('VM API contract', () => {
     expect(sessionStorage.getItem(API_TOKEN_STORAGE_KEY)).toBeNull()
   })
 
+  test('normalizes numeric domain IDs and accepts null disk options', () => {
+    const vm = { name: 'fedora', state: 'running', vnc: true }
+    const disk = { path: '/var/lib/qtr/fedora.qcow2', format: 'qcow2' }
+    const summary = vmSummarySchema.parse({
+      ...vm,
+      id: 1,
+      disks: [{ ...disk, cache: null, io: null }, disk],
+    })
+
+    expect(summary.id).toBe('1')
+    expect(summary.disks).toEqual([{ ...disk, cache: null, io: null }, disk])
+    expect(vmSummarySchema.parse({ ...vm, id: '01' }).id).toBe('01')
+    expect(vmSummarySchema.parse({ ...vm, id: null }).id).toBeNull()
+    for (const id of [-1, 1.5, true]) {
+      expect(vmSummarySchema.safeParse({ ...vm, id }).success).toBe(false)
+    }
+  })
+
   test('parses backend memory fields from the OpenAPI contract', () => {
     const vm = vmSummarySchema.parse({
       name: 'fedora',
