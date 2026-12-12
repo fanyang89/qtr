@@ -74,13 +74,13 @@ If `virsh` reports `no connection driver available for qemu:///system`, install 
 
 ## Development Tools
 
-Local development uses:
+Install the current Fedora toolchain:
 
-- The stable Rust toolchain
-- Node.js 22.13 or newer, but earlier than Node.js 25
-- pnpm 11.9
-- mise for running the API and Vite server together
-- Task for repository-wide checks, OpenAPI generation, and packaging
+```bash
+sudo dnf install rust cargo rustfmt clippy nodejs pnpm go-task
+```
+
+Fedora installs Task as `go-task`. Use `go-task` wherever this guide shows `task`, or run `alias task=go-task` in your shell.
 
 ## Run the Development Servers
 
@@ -93,7 +93,7 @@ pnpm -C web install --frozen-lockfile
 Start the Rust API and Vite development server together:
 
 ```bash
-mise run dev
+task dev
 ```
 
 Open <http://127.0.0.1:5173>. Development uses the loopback-only `qtr-dev` token and initializes the browser session automatically. Press `Ctrl+C` to stop both servers.

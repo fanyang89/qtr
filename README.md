@@ -28,7 +28,7 @@ qtr requires a Linux host with QEMU/KVM and libvirt. Complete the [Fedora host s
 
 ```bash
 pnpm -C web install --frozen-lockfile
-mise run dev
+task dev
 ```
 
 Open <http://127.0.0.1:5173>. The development environment uses a loopback-only token and initializes the browser session automatically.

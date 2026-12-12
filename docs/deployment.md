@@ -4,9 +4,10 @@ qtr can be packaged as an RPM containing the server binary, built Web UI, system
 
 ## Build the RPM
 
-Building requires the Rust and Web UI toolchains, Task, and nFPM. Build the package with:
+Install the [development tools](getting-started.md#development-tools) and Web UI dependencies, then build the x86_64 RPM with `rpmbuild`:
 
 ```bash
+sudo dnf install rpm-build systemd-rpm-macros
 task package:rpm
 ```
 
