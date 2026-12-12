@@ -25,6 +25,10 @@ export const VM_LIFECYCLE_ACTIONS = [
 
 export type VmLifecycleAction = (typeof VM_LIFECYCLE_ACTIONS)[number]
 
+const vmIdSchema = z
+  .union([z.string(), z.number().int().nonnegative().transform(String)])
+  .nullable()
+
 const vmMetricsSchema = z.object({
   cpuTimeNs: z.number(),
   memoryUsedMib: z.number(),
@@ -58,8 +62,8 @@ const vmDiskSchema = z.object({
       'directsync',
       'unsafe',
     ])
-    .optional(),
-  io: vmDiskIoSchema.optional(),
+    .nullish(),
+  io: vmDiskIoSchema.nullish(),
 })
 
 export const vmCdromSchema = z.object({
@@ -72,7 +76,7 @@ export const vmCdromSchema = z.object({
 export const vmSummarySchema = z.object({
   name: z.string(),
   state: vmStateSchema,
-  id: z.string().nullable(),
+  id: vmIdSchema,
   vnc: z.boolean(),
   vncEndpoint: z.string().nullish(),
   serialLog: z.string().nullish(),
