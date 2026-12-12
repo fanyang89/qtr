@@ -3,7 +3,6 @@
 version: "3"
 
 vars:
-  NFPM: nfpm
   INVENTORY: deploy/inventory.ini
   LIMIT: qtr
   ANSIBLE_PLAYBOOK: deploy/playbooks/install-rpm.yml
@@ -11,6 +10,26 @@ vars:
     sh: cargo pkgid | cut -d# -f2
 
 tasks:
+  dev:
+    desc: Start the Rust API and Vite development server
+    deps: [dev:backend, dev:web]
+
+  dev:backend:
+    internal: true
+    env:
+      QTR_API_TOKEN: qtr-dev
+    cmds:
+      - cargo run -- web --listen 127.0.0.1:18080
+
+  dev:web:
+    internal: true
+    dir: web
+    env:
+      VITE_QTR_API_TOKEN: qtr-dev
+      QTR_DEV_API_URL: http://127.0.0.1:18080
+    cmds:
+      - pnpm dev --host 127.0.0.1
+
   test:
     desc: Run Rust and web test suites
     cmds:
@@ -95,8 +114,13 @@ tasks:
       - build
       - build:web
     cmds:
-      - mkdir -p dist
-      - QTR_VERSION="{{.QTR_VERSION}}" {{.NFPM}} pkg --packager rpm --target dist/
+      - |
+        rpmbuild -bb packaging/qtr.spec \
+          --define "qtr_version {{.QTR_VERSION}}" \
+          --define "_topdir {{.ROOT_DIR}}/target/rpmbuild" \
+          --define "_sourcedir {{.ROOT_DIR}}" \
+          --define "_rpmdir {{.ROOT_DIR}}/dist" \
+          --define '_rpmfilename %%{NAME}-%%{VERSION}-%%{RELEASE}.%%{ARCH}.rpm'
 
   package:
     desc: Build all release packages
