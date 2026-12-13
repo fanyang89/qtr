@@ -36,6 +36,12 @@ fn main() {
     assert_eq!(data, [0x42; 1024]);
     disk.write_all_at(&[0x44; 512], 1 << 20).unwrap();
     disk.sync_all().unwrap();
+    println!("QTR_GUEST_SNAPSHOT_READY");
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).unwrap();
+    assert_eq!(line.trim(), "resume");
+    disk.write_all_at(&[0x45; 512], 1 << 20).unwrap();
+    disk.sync_all().unwrap();
     println!("QTR_GUEST_VDA_OK");
     // SAFETY: Linux RB_POWER_OFF, executed only by the guest init.
     unsafe { reboot(0x4321fedc) };

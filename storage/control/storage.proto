@@ -1,0 +1,35 @@
+syntax = "proto3";
+package qtr.storage.v1;
+
+service Storage {
+  rpc List(Empty) returns (Inventory);
+  rpc Create(Resize) returns (Empty);
+  rpc Grow(Resize) returns (Empty);
+  rpc Snapshot(CopyVolume) returns (Empty);
+  rpc CloneVolume(CopyVolume) returns (Empty);
+  rpc Delete(VolumeName) returns (Empty);
+  rpc Export(VolumeName) returns (Empty);
+  rpc Unexport(VolumeName) returns (Empty);
+}
+
+message Empty {}
+message Resize {
+  string name = 1;
+  uint64 size_mib = 2;
+}
+message CopyVolume {
+  string source = 1;
+  string name = 2;
+}
+message VolumeName { string name = 1; }
+message Inventory {
+  string pool_uuid = 1;
+  repeated Volume volumes = 2;
+}
+message Volume {
+  string name = 1;
+  uint64 size_bytes = 2;
+  bool readonly = 3;
+  uint32 subvol = 4;
+  bool exported = 5;
+}

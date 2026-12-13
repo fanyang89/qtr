@@ -38,7 +38,43 @@ qemu-img info -f raw "nbd+unix:///rustnbd?socket=$PWD/target/sockets/node.sock"
 
 To attach it, use the absolute socket path in the [VM manifest](vm-configuration.md#local-nbd-disks). For `qemu:///system`, use a protected runtime directory accessible to the worker and QEMU, with appropriate group ownership and SELinux policy. Each socket has mode `0660`. Only trusted clients should have access. A new volume is blank; install or import an OS before using it as a boot disk.
 
-Management is offline. Disconnect all clients, then send `SIGINT` or `SIGTERM` to the foreground worker. It waits for active connections to close, removes the sockets, and shuts down the pool. After a crash, verify no worker owns the pool before removing any stale sockets. Run `delete NAME` only after detaching the volume from all VM definitions; the worker has no libvirt ownership registry. Deleting a source or snapshot does not delete its clones.
+## Online volume management
+
+`serve` creates `DIR/control.grpc` (mode `0600`) even when started with no volume names. Use `--control` instead of `--pool` while the worker holds the pool lock. The worker serializes management requests; each NBD export continues serving on its own thread. In another terminal:
+
+```sh
+ctl() { target/qtr-storage/qtr-storage --control "$PWD/target/sockets/control.grpc" "$@"; }
+ctl list
+ctl create scratch --size-mib 128
+ctl snapshot node point
+ctl clone point child
+ctl export child
+ctl list
+```
+
+`child.sock` is ready for QEMU when `export` succeeds. Export selections are not persistent: supply the desired names on each `serve` startup. `list` shows whether a volume is exported, not whether a guest is connected.
+
+Snapshots and direct clones of active volumes briefly gate source writes and flush the journal. They do not flush guest caches or quiesce applications. A large in-flight NBD write may span multiple adapter transfers; the snapshot can fall between transfers. Quiesce the guest before requesting application-consistent snapshots.
+
+Disconnect the guest using `child` before expanding it. Other volumes can stay connected:
+
+```sh
+ctl unexport child
+ctl grow child --size-mib 1024
+ctl export child
+ctl delete scratch
+```
+
+`unexport` rejects an active session. `grow` and `delete` reject exported volumes. Detach a volume from all VM definitions before deleting it; the worker has no libvirt ownership registry. Deleting a source or snapshot does not delete its clones.
+
+The [Protobuf service](../storage/control/storage.proto) is available over local gRPC. For example, from the repository root:
+
+```sh
+grpcurl -plaintext -import-path storage/control -proto storage.proto \
+  "unix://$PWD/target/sockets/control.grpc" qtr.storage.v1.Storage/List
+```
+
+To shut down, disconnect all clients and send `SIGINT` or `SIGTERM` to the foreground worker. It waits for active connections to close, removes the sockets, and shuts down the pool. After a crash, verify no worker owns the pool before removing any stale sockets.
 
 ## What upstream provides
 
@@ -72,7 +108,7 @@ Example [libvirt disk XML](https://libvirt.org/formatdomain.html#hard-drives-flo
 bash examples/bcachefs-userspace/run.sh
 ```
 
-The [runner](../examples/bcachefs-userspace/run.sh) downloads the pinned vendored release or accepts its `.tar.zst` path as the only argument. It checks the SHA-256 digest, vendors the NBD adapter's locked Cargo dependencies, builds offline in a temporary directory, and removes it on exit. Use Linux with Python 3, `qemu-io`, `qemu-img`, Cargo, Rust, a C toolchain, pkg-config, zstd, and the upstream [native build dependencies](https://evilpiepirate.org/git/bcachefs-tools.git/plain/debian/control?h=v1.40.1), including liburcu ≥ 0.15. No root privileges, host mounts, or physical test disks are needed.
+The [runner](../examples/bcachefs-userspace/run.sh) downloads the pinned vendored release or accepts its `.tar.zst` path as the only argument. It checks the SHA-256 digest, vendors the storage workspace's locked Cargo dependencies, builds offline in a temporary directory, and removes it on exit. Use Linux with Python 3, `qemu-io`, `qemu-img`, `protoc`, Cargo, Rust, a C toolchain, pkg-config, zstd, and the upstream [native build dependencies](https://evilpiepirate.org/git/bcachefs-tools.git/plain/debian/control?h=v1.40.1), including liburcu ≥ 0.15. No root privileges, host mounts, or physical test disks are needed.
 
 The upstream CLI formats three disposable 1 GiB sparse files and runs `fsck -K -n -f`. The [Rust probe](../examples/bcachefs-userspace/probe.rs) is a separate binary built inside the upstream workspace, not a dependency of qtr. It calls `OpenFs::open`, creates a regular inode, and uses the tools' [internal I/O wrapper](https://evilpiepirate.org/git/bcachefs-tools.git/plain/src/wrappers/io.rs?h=v1.40.1). A 512-byte update uses a 4 KiB read-modify-write, not an unaligned engine write.
 
@@ -92,7 +128,7 @@ QTR_NBD_GUEST_KERNEL="/boot/vmlinuz-$(uname -r)" bash examples/bcachefs-userspac
 
 QEMU boots the supplied kernel and a small [Rust init](../examples/bcachefs-userspace/guest.rs) from an initramfs. The guest verifies the cross-block pattern on `/dev/vda`, writes and syncs a new sector, then powers off. The subsequent full comparison includes this sector. This tests a data disk, not booting an installed OS from NBD.
 
-The test then snapshots the volume, clones the snapshot, grows the clone, exports both writable volumes, verifies divergent writes, deletes both ancestors, and reads the clone again. It also checks rejection of duplicate creation, shrinking, snapshot modification, and deletion during service.
+The test exercises online management and dynamic exports. With a guest kernel, it takes a snapshot while the guest remains connected, exports a clone, and checks isolation after the guest writes again. It also exercises offline growth, ancestor deletion, and rejection of duplicate creation, shrinking, snapshot modification, and deletion of exported volumes.
 
 ## Remaining gates and migration
 

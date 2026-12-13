@@ -11,11 +11,16 @@ URL = "nbd+unix:///rustnbd?socket=base.sock"
 SIZE = 16 << 20
 
 
-def storage(*args, reject=False):
-    result = subprocess.run([*CLI, *args], text=True, capture_output=True, timeout=20)
+def storage(*args, reject=False, online=False):
+    cli = [sys.argv[1], "--control", "control.grpc"] if online else CLI
+    result = subprocess.run([*cli, *args], text=True, capture_output=True, timeout=20)
     if (result.returncode == 0) == reject:
         raise RuntimeError(f"unexpected status for {args}: {result.stderr}")
     return result.stdout
+
+
+def control(*args, reject=False):
+    return storage(*args, reject=reject, online=True)
 
 
 @contextmanager
@@ -49,6 +54,30 @@ def qemu_io(*commands, name="base"):
 storage("init", "--size-mib", "1024")
 storage("create", "base", "--size-mib", "16")
 storage("create", "base", "--size-mib", "8", reject=True)
+with worker():
+    if Path("control.grpc").stat().st_mode & 0o777 != 0o600:
+        raise RuntimeError("unexpected control socket permissions")
+    control("create", "scratch", "--size-mib", "4")
+    control("grow", "scratch", "--size-mib", "8")
+    control("export", "scratch")
+    control("export", "scratch", reject=True)
+    control("delete", "scratch", reject=True)
+    control("grow", "scratch", "--size-mib", "12", reject=True)
+    qemu_io("write -P 0x22 0 512", "flush", name="scratch")
+    control("snapshot", "scratch", "point")
+    control("export", "point", reject=True)
+    control("clone", "point", "copy")
+    control("export", "copy")
+    qemu_io("read -P 0x22 0 512", name="copy")
+    if "scratch\t8388608\trw" not in control("list"):
+        raise RuntimeError("missing online volume")
+    for name in ["scratch", "copy"]:
+        control("unexport", name)
+        control("delete", name)
+    control("delete", "point")
+print("gRPC: online volume management and dynamic exports passed")
+if Path("control.grpc").exists() or Path("scratch.sock").exists():
+    raise RuntimeError("worker left stale sockets")
 with worker("base"):
     storage("delete", "base", reject=True)
     qemu_io(
@@ -67,7 +96,7 @@ with worker("base"):
 kernel = os.environ.get("QTR_NBD_GUEST_KERNEL")
 if kernel:
     with worker("base"):
-        result = subprocess.run(
+        with subprocess.Popen(
             [
                 "qemu-system-x86_64",
                 "-machine",
@@ -94,11 +123,31 @@ if kernel:
                 "virtio-blk-pci,drive=volume",
             ],
             stdout=subprocess.PIPE,
-            timeout=45,
-            check=True,
-        )
-        if b"QTR_GUEST_VDA_OK" not in result.stdout:
-            raise RuntimeError(result.stdout.decode(errors="replace"))
+            stdin=subprocess.PIPE,
+        ) as guest:
+            try:
+                for line in guest.stdout:
+                    if b"QTR_GUEST_SNAPSHOT_READY" in line:
+                        break
+                else:
+                    raise RuntimeError("guest failed before snapshot")
+                control("unexport", "base", reject=True)
+                control("create", "other", "--size-mib", "8")
+                control("snapshot", "base", "live")
+                control("clone", "live", "fork")
+                control("export", "fork")
+                qemu_io("read -P 0x44 1M 512", name="fork")
+                output, _ = guest.communicate(b"resume\n", timeout=30)
+                if guest.returncode or b"QTR_GUEST_VDA_OK" not in output:
+                    raise RuntimeError(output.decode(errors="replace"))
+                qemu_io("read -P 0x44 1M 512", name="fork")
+                control("unexport", "fork")
+                for name in ["fork", "live", "other"]:
+                    control("delete", name)
+            finally:
+                if guest.poll() is None:
+                    guest.kill()
+        print("gRPC: snapshot and clone during a live Linux NBD session passed")
         print("NBD: Linux guest read, write and sync on /dev/vda passed")
 
 with worker("base"):
@@ -113,7 +162,7 @@ expected[: 128 << 10] = b"A" * (128 << 10)
 expected[3584:4608] = b"B" * 1024
 expected[-512:] = b"C" * 512
 if kernel:
-    expected[1048576:1049088] = b"D" * 512
+    expected[1048576:1049088] = b"E" * 512
 if Path("readback.raw").read_bytes() != expected:
     raise RuntimeError("reopened NBD volume differs from expected disk contents")
 print("NBD: all 16 MiB match after worker restart")
