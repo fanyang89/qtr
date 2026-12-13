@@ -773,6 +773,7 @@ impl VmIoThreads {
 pub enum VmDiskType {
     File,
     Block,
+    Nbd,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, utoipa::ToSchema)]

@@ -846,6 +846,9 @@ fn render_disk_child(
     let (managed_attributes, managed_children): (&[&str], &[&str]) = match desired.tag_name().name()
     {
         "driver" => (&["name", "type", "cache", "io", "queues"], &["iothreads"]),
+        "source" if desired.attribute("protocol") == Some("nbd") => {
+            (&["protocol", "name"], &["host"])
+        }
         "source" => (&["file", "dev"], &[]),
         "target" => (&["dev", "bus"], &[]),
         _ => unreachable!("unexpected managed disk child"),

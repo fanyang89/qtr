@@ -344,7 +344,7 @@
           {
             "name": "id",
             "in": "path",
-            "description": "Managed backing image ID",
+            "description": "Managed source image ID",
             "required": true,
             "schema": {
               "type": "string"
@@ -3039,7 +3039,8 @@
         ],
         "properties": {
           "id": {
-            "type": "string"
+            "type": "string",
+            "description": "Destination ID: .raw for a raw reflink or .qcow2 for a linked overlay."
           }
         },
         "additionalProperties": false
@@ -3932,7 +3933,8 @@
         "type": "string",
         "enum": [
           "file",
-          "block"
+          "block",
+          "nbd"
         ]
       },
       "VmGuestStatus": {

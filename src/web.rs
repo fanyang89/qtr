@@ -277,6 +277,7 @@ struct CreateImageRequest {
 #[derive(Deserialize, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CloneImageRequest {
+    /// Destination ID: .raw for a raw reflink or .qcow2 for a linked overlay.
     id: String,
 }
 
@@ -1508,7 +1509,7 @@ async fn upload_image(
     path = "/images/{id}/clone",
     tag = "resources",
     security(("bearerAuth" = [])),
-    params(("id" = String, Path, description = "Managed backing image ID")),
+    params(("id" = String, Path, description = "Managed source image ID")),
     request_body = CloneImageRequest,
     responses(
         (status = CREATED, body = ManagedImageResponse),
@@ -1528,7 +1529,7 @@ async fn clone_image(
     let jobs = job_service(&state)?;
     jobs.validate_existing_image_id(&id)
         .map_err(AppError::BadRequest)?;
-    jobs.validate_image_id(&request.id, crate::config::DiskFormat::Qcow2)
+    jobs.validate_existing_image_id(&request.id)
         .map_err(AppError::BadRequest)?;
     let connect_uri = state.connect_uri;
     let outcome = run_job_store(move || {

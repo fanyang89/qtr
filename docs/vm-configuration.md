@@ -151,9 +151,25 @@ disks:
 
 Detach updates only the inactive libvirt domain definition. It never deletes the disk file, block device, or storage volume. Omitting an existing disk without `state: absent` remains an error.
 
+### Local NBD disks
+
+Start [qtr-storage](local-storage-bcachefs.md) before `vm apply`. Use `type: nbd`, `format: raw`, and an absolute Unix socket path. Each socket serves one volume under the export name `rustnbd`. The guest bus is independent of the source type.
+
+```yaml
+disks:
+  - id: root
+    type: nbd
+    format: raw
+    path: /run/qtr/storage/root.sock
+    bus: virtio-blk
+    target: vda
+```
+
+The manifest references an existing socket. qtr does not start the worker or delete the volume on detach. Detach before changing between a local file or block device and NBD. To expand an NBD disk, stop all clients of the pool, stop the worker, run `qtr-storage grow`, and restart the worker before starting the clients.
+
 ### Planned Managed Storage Sources
 
-Current VM disks use a file or host block-device path. The planned Zettide
+Current VM disks use a file, host block device, or local NBD socket. The planned Zettide
 backend will instead let a disk reference a stable Zettide backend and Volume
 identity. qtr will resolve that identity through the managed publication and
 iSCSI lifecycle before generating libvirt XML; a transient `/dev/...` path will
@@ -167,7 +183,7 @@ the VM definition, the Zettide publication, the iSCSI session/device, and the
 libvirt attachment.
 
 No managed-storage fields are accepted by the current schema. Continue using a
-file or block path and the manual external-storage workflow documented in
+file, block, or NBD socket path and the manual external-storage workflow documented in
 [External Storage](external-storage.md).
 
 ## CD-ROM Trays

@@ -143,7 +143,7 @@ pub(super) async fn create_resource(
             } => {
                 jobs.validate_existing_image_id(source_image_id)
                     .map_err(AppError::BadRequest)?;
-                jobs.validate_image_id(&request.id, crate::config::DiskFormat::Qcow2)
+                jobs.validate_existing_image_id(&request.id)
                     .map_err(AppError::BadRequest)?;
                 ("image", request.id.clone())
             }

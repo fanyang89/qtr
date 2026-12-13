@@ -4,6 +4,8 @@ qtr can install Fedora Server from a local x86_64 DVD ISO with an unattended Kic
 
 ## Install a VM
 
+Use a new `.raw` disk path for a raw file suitable for [reflink clones](local-storage-bcachefs.md). Other CLI paths use QCOW2. The managed installation API accepts `.raw` and `.qcow2` image IDs.
+
 ```bash
 cargo run -- vm install fedora \
   --name fedora44 \

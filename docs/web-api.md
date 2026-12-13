@@ -58,7 +58,10 @@ The Disks page creates, expands, and deletes managed raw and qcow2 images withou
 
 Managed images can be attached to or detached from powered-off VMs on the VM detail page. A writable image can be attached to only one VM, and qtr refuses to detach a VM's last disk. Expanding virtual capacity does not resize guest partitions or filesystems.
 
-`POST /api/v1/images/{id}/clone` creates a managed qcow2 linked clone of an existing raw or qcow2 image. The request body supplies the new `.qcow2` image ID, and the response reports the source as `backingImageId`. The source must not be attached to a VM or reserved by an install job. A backing image cannot be attached writable, resized, or deleted while a managed overlay depends on it; deleting an overlay leaves its backing image intact.
+`POST /api/v1/images/{id}/clone` selects the clone operation by destination ID. The source must not be attached to a VM or reserved by an install job. Managed runs use the same rules.
+
+- `{"id":"node.raw"}` creates an independent copy-on-write file from a raw source using Linux `FICLONE`. Both files must reside on the same reflink-capable filesystem. There is no backing image or full-copy fallback. A QCOW2 source or unsupported filesystem returns `409 Conflict`.
+- `{"id":"node.qcow2"}` creates a linked QCOW2 overlay from a raw or QCOW2 source. The response reports the source as `backingImageId`. A backing image cannot be attached writable, resized, or deleted while a managed overlay depends on it; deleting an overlay leaves its backing image intact.
 
 ## Network Security
 

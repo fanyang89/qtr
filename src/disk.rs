@@ -22,7 +22,24 @@ pub fn run(args: DiskArgs) -> Result<()> {
             eprintln!("[qtr] created overlay: {}", args.path.display());
             Ok(())
         }
+        DiskCommand::Reflink { source, path } => {
+            if !source.is_file() || image_info(&source)?.format != DiskFormat::Raw {
+                bail!("reflink requires a raw disk file");
+            }
+            reflink_raw(&source, &path).context("failed to reflink raw disk")
+        }
     }
+}
+
+pub(crate) fn reflink_raw(source: &Path, path: &Path) -> std::io::Result<()> {
+    let input = fs::File::open(source)?;
+    let output = fs::File::create_new(path)?;
+    if let Err(error) = rustix::fs::ioctl_ficlone(&output, &input) {
+        // Never fall back to copying a potentially large sparse disk.
+        let _ = fs::remove_file(path);
+        return Err(error.into());
+    }
+    Ok(())
 }
 
 fn info(path: &Path) -> Result<()> {

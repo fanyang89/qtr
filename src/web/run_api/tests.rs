@@ -69,6 +69,84 @@ fn clone_request(id: &str) -> Value {
 }
 
 #[tokio::test]
+async fn raw_clones_are_independent_or_report_unsupported_reflinks() {
+    let (directory, jobs, app) = setup();
+    let root = jobs.image_root();
+    let base = root.join("base.raw");
+    std::fs::write(&base, vec![42; 4096]).unwrap();
+    jobs.create_image("other.qcow2", crate::config::DiskFormat::Qcow2, 1048576)
+        .unwrap();
+    call(
+        &app,
+        "POST",
+        "/images/other.qcow2/clone",
+        json!({"id":"bad.raw"}),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    assert!(!root.join("bad.raw").exists());
+
+    // CI temporary filesystems may not implement FICLONE.
+    let probe = root.join(".probe");
+    let supported = match rustix::fs::ioctl_ficlone(
+        std::fs::File::create_new(&probe).unwrap(),
+        std::fs::File::open(&base).unwrap(),
+    ) {
+        Ok(()) => true,
+        Err(rustix::io::Errno::OPNOTSUPP) => false,
+        Err(error) => panic!("unexpected reflink probe failure: {error}"),
+    };
+    std::fs::remove_file(probe).unwrap();
+    let clone = call(
+        &app,
+        "POST",
+        "/images/base.raw/clone",
+        json!({"id":"copy.raw"}),
+        if supported {
+            StatusCode::CREATED
+        } else {
+            StatusCode::CONFLICT
+        },
+    )
+    .await;
+    assert_eq!(root.join(".uploads").read_dir().unwrap().count(), 0);
+    if supported {
+        assert_eq!(clone["format"], "raw");
+        assert!(clone["backingImageId"].is_null());
+        let copy = root.join("copy.raw");
+        std::fs::write(&copy, vec![99; 4096]).unwrap();
+        assert_eq!(std::fs::read(&base).unwrap(), vec![42; 4096]);
+        call(&app, "PUT", "/runs/raw-run", Value::Null, StatusCode::OK).await;
+        call(
+            &app,
+            "POST",
+            "/runs/raw-run/resources",
+            clone_request("node.raw"),
+            StatusCode::OK,
+        )
+        .await;
+        std::fs::remove_file(base).unwrap();
+        assert_eq!(
+            std::fs::read(root.join("node.raw")).unwrap(),
+            vec![42; 4096]
+        );
+        call(
+            &app,
+            "POST",
+            "/runs/raw-run/cleanup",
+            Value::Null,
+            StatusCode::OK,
+        )
+        .await;
+        assert!(!root.join("node.raw").exists());
+        assert!(copy.exists());
+    } else {
+        assert!(!root.join("copy.raw").exists());
+    }
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[tokio::test]
 async fn restart_recovers_published_intent_and_cleanup_is_idempotent() {
     let (directory, jobs, app) = setup();
     let staged = jobs.image_root().join(".uploads/live.partial");

@@ -94,7 +94,7 @@ impl FedoraInstallRequest {
     pub fn validate(&self) -> Result<()> {
         validate_id(&self.name, "VM name")?;
         validate_id(&self.media_id, "media ID")?;
-        validate_image_id(&self.image_id, DiskFormat::Qcow2)?;
+        validate_existing_image_id(&self.image_id)?;
         validate_image_size(crate::vm::parse_disk_size_bytes(&self.disk_size)?)?;
         if self.ssh_authorized_key.trim().is_empty() {
             bail!("SSH authorized key must not be empty");
@@ -751,7 +751,7 @@ impl JobService {
     {
         let _guard = self.lock_resources()?;
         validate_existing_image_id(source_id)?;
-        validate_image_id(destination_id, DiskFormat::Qcow2)?;
+        let destination_format = image_format_for_id(destination_id)?;
 
         let source = self.roots.images.join(source_id);
         match std::fs::symlink_metadata(&source) {
@@ -804,7 +804,28 @@ impl JobService {
             .join(".uploads")
             .join(format!("{}.partial", Uuid::new_v4()));
         let result = (|| {
-            disk::create_overlay(&staging, &backing_file, source_format)?;
+            match destination_format {
+                DiskFormat::Qcow2 => disk::create_overlay(&staging, &backing_file, source_format)?,
+                DiskFormat::Raw => {
+                    if source_format != DiskFormat::Raw {
+                        return Ok(ImageCloneOutcome::Conflict(
+                            "raw reflink clones require a raw source image".to_string(),
+                        ));
+                    }
+                    if let Err(error) = disk::reflink_raw(&backing_file, &staging) {
+                        if matches!(
+                            error.kind(),
+                            std::io::ErrorKind::Unsupported | std::io::ErrorKind::CrossesDevices
+                        ) {
+                            return Ok(ImageCloneOutcome::Conflict(
+                                "raw clones require reflink support on the same filesystem"
+                                    .to_string(),
+                            ));
+                        }
+                        return Err(error.into());
+                    }
+                }
+            }
             observe(&staging)?;
             match std::fs::hard_link(&staging, &destination) {
                 Ok(()) => {}
@@ -2163,6 +2184,8 @@ while :; do :; done
         request.media_id = "Fedora-Server.iso".to_string();
         assert!(request.validate().is_ok());
         request.image_id = "fedora-test.raw".to_string();
+        assert!(request.validate().is_ok());
+        request.image_id = "../fedora-test.raw".to_string();
         assert!(request.validate().is_err());
         request.image_id = "fedora-test.qcow2".to_string();
         request.disk_size = (MAX_IMAGE_SIZE_BYTES + 1).to_string();

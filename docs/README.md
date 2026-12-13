@@ -11,6 +11,7 @@
 - [Guest kernel bisection](guest-kernel-bisect.md): run a shell reproducer against Linux revisions with virtme-ng.
 - [Automated Fedora installation](fedora-installation.md): install Fedora Server from a local DVD ISO.
 - [External storage](external-storage.md): discover and connect iSCSI-backed volumes.
+- [Local storage](local-storage-bcachefs.md): manage experimental userspace bcachefs volumes and attach them over NBD.
 - [Deployment](deployment.md): package qtr as an RPM and deploy it with systemd or Ansible.
 - [GitHub Actions](github-actions.md): start an ephemeral qtr service on an Ubuntu CI runner.
 - [Server-managed runs](managed-runs.md): recover ephemeral resources by persistent run identity.
