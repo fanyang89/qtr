@@ -18,8 +18,9 @@ use bcachefs_kernel::{
     util::errno::Errno,
 };
 use clap::{Parser, Subcommand};
+use qtr_control::{CopyVolume, Inventory, Operation, Resize, Status, VolumeName};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     ffi::{CString, OsStr},
     fs::{self, File},
     io::Write,
@@ -30,15 +31,20 @@ use std::{
     },
     path::{Path, PathBuf},
     process::Command,
+    sync::{Arc, Mutex},
 };
 use volume::Volume;
 
 #[derive(Parser)]
-#[command(about = "Experimental offline pool management and local NBD exports")]
+#[command(about = "Userspace pool management and local NBD exports")]
+#[command(group(clap::ArgGroup::new("target").required(true).args(["pool", "control"])))]
 struct Cli {
     /// Dedicated bcachefs device or pool image.
     #[arg(long)]
-    pool: PathBuf,
+    pool: Option<PathBuf>,
+    /// Send a gRPC request to a running worker's Unix socket.
+    #[arg(long)]
+    control: Option<PathBuf>,
     #[command(subcommand)]
     command: Action,
 }
@@ -76,11 +82,18 @@ enum Action {
     Delete {
         name: String,
     },
+    /// Start serving a writable volume (online only).
+    Export {
+        name: String,
+    },
+    /// Stop serving a disconnected volume (online only).
+    Unexport {
+        name: String,
+    },
     /// Export each writable volume on DIR/NAME.sock until SIGTERM or SIGINT.
     Serve {
         #[arg(long)]
         dir: PathBuf,
-        #[arg(required = true)]
         names: Vec<String>,
     },
 }
@@ -233,26 +246,42 @@ impl dirent::DirEmit for Listing {
     }
 }
 
-fn list(fs: &Fs) -> Result<()> {
+fn list(fs: &Fs) -> Result<Inventory> {
     let mut listing = Listing::default();
     let mut hash = str_hash::hash_info_init(fs, &inode::find_by_inum(fs, ROOT)?)?;
     dirent::readdir(fs, ROOT, &mut hash, &mut listing)?;
-    println!("pool {}", uuid::Uuid::from_bytes(fs.sb.user_uuid().b));
-    println!("NAME\tBYTES\tMODE\tSUBVOL");
+    let mut volumes = Vec::new();
     for name in listing.names {
         let (_, data) = find(fs, &name)?;
-        let mode = match subvolume::is_ro(fs, data.subvol) {
-            Ok(()) => "rw",
-            Err(e) if e.matches(Errno::EROFS) => "ro",
+        let readonly = match subvolume::is_ro(fs, data.subvol) {
+            Ok(()) => false,
+            Err(e) if e.matches(Errno::EROFS) => true,
             Err(e) => return Err(e.into()),
         };
+        volumes.push(qtr_control::Volume {
+            name,
+            size_bytes: inode::find_by_inum(fs, data)?.bi_size,
+            readonly,
+            subvol: data.subvol,
+            exported: false,
+        });
+    }
+    Ok(Inventory {
+        pool_uuid: uuid::Uuid::from_bytes(fs.sb.user_uuid().b).to_string(),
+        volumes,
+    })
+}
+
+fn print_list(inventory: Inventory) {
+    println!("pool {}", inventory.pool_uuid);
+    println!("NAME\tBYTES\tMODE\tSUBVOL\tEXPORTED");
+    for v in inventory.volumes {
+        let mode = if v.readonly { "ro" } else { "rw" };
         println!(
-            "{name}\t{}\t{mode}\t{}",
-            inode::find_by_inum(fs, data)?.bi_size,
-            data.subvol
+            "{}\t{}\t{mode}\t{}\t{}",
+            v.name, v.size_bytes, v.subvol, v.exported
         );
     }
-    Ok(())
 }
 
 struct Socket(PathBuf);
@@ -262,77 +291,200 @@ impl Drop for Socket {
     }
 }
 
-fn serve(fs: &Fs, dir: &Path, names: &[String]) -> Result<()> {
+struct Export<'s> {
+    stop: UnixStream,
+    closing: Arc<Mutex<bool>>,
+    write_gate: Arc<Mutex<()>>,
+    worker: std::thread::ScopedJoinHandle<'s, Result<()>>,
+}
+
+fn start_export<'s, 'env: 's>(
+    scope: &'s std::thread::Scope<'s, 'env>,
+    fs: &'s Fs,
+    dir: &Path,
+    name: &str,
+    notify: &'s UnixStream,
+) -> Result<Export<'s>> {
     use rustix::event::{PollFd, PollFlags, poll};
+    let (stop, wake) = UnixStream::pair()?;
+    let closing = Arc::new(Mutex::new(false));
+    let state = closing.clone();
+    let (_, id) = find(fs, name)?;
+    let mut volume = Volume::open(fs, id)?;
+    let write_gate = volume.write_gate.clone();
+    let path = dir.join(format!("{name}.sock"));
+    let listener = UnixListener::bind(&path).with_context(|| format!("bind {}", path.display()))?;
+    let socket = Socket(path);
+    fs::set_permissions(&socket.0, fs::Permissions::from_mode(0o660))?;
+    let worker = std::thread::Builder::new().spawn_scoped(scope, move || -> Result<()> {
+        bcachefs_kernel::os::sched::linux_thread_init();
+        let result = (|| -> Result<()> {
+            let mut events = [
+                PollFd::new(&stop, PollFlags::IN),
+                PollFd::new(&listener, PollFlags::IN),
+            ];
+            loop {
+                match poll(&mut events, None) {
+                    Err(rustix::io::Errno::INTR) => continue,
+                    result => result?,
+                };
+                if !events[0].revents().is_empty() {
+                    break;
+                }
+                // Hold through disconnect and flush. Unexport never waits on a guest.
+                let guard = state.lock().unwrap();
+                if *guard {
+                    break;
+                }
+                let (stream, _) = listener.accept()?;
+                if let Err(e) = qtr_nbd::session(stream, &mut volume) {
+                    eprintln!("{}: {e}", socket.0.display());
+                }
+                volume.flush()?;
+            }
+            Ok(())
+        })();
+        bcachefs_kernel::os::sched::linux_thread_exit();
+        drop(socket);
+        if result.is_err() {
+            // Wake the other listeners so the pool can exit as a unit.
+            let _ = notify.shutdown(std::net::Shutdown::Write);
+        }
+        result
+    })?;
+    Ok(Export {
+        stop: wake,
+        closing,
+        write_gate,
+        worker,
+    })
+}
+
+fn status(error: anyhow::Error) -> Status {
+    use bcachefs_kernel::errcode::BchError;
+    let message = format!("{error:#}");
+    if let Some(e) = error.downcast_ref::<BchError>() {
+        if e.matches(Errno::ENOENT) {
+            return Status::not_found(message);
+        }
+        if e.matches(Errno::EEXIST) {
+            return Status::already_exists(message);
+        }
+        if e.matches(Errno::ENOSPC) {
+            return Status::resource_exhausted(message);
+        }
+    }
+    Status::internal(message)
+}
+
+fn serve(fs: &Fs, dir: &Path, names: &[String]) -> Result<()> {
+    // Restrict newly bound sockets before their explicit chmod.
+    rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o077));
     let (stop, notify) = UnixStream::pair()?;
     for signal in [libc::SIGINT, libc::SIGTERM] {
         signal_hook::low_level::pipe::register(signal, notify.try_clone()?)?;
     }
-    let mut exports = Vec::new();
-    for name in names {
-        let (_, id) = find(fs, name)?;
-        let volume = Volume::open(fs, id)?;
-        let path = dir.join(format!("{name}.sock"));
-        let listener =
-            UnixListener::bind(&path).with_context(|| format!("bind {}", path.display()))?;
-        let socket = Socket(path);
-        fs::set_permissions(&socket.0, fs::Permissions::from_mode(0o660))?;
-        exports.push((listener, socket, volume));
-    }
+    let path = dir.join("control.grpc");
+    let listener = UnixListener::bind(&path)?;
+    let socket = Socket(path);
+    fs::set_permissions(&socket.0, fs::Permissions::from_mode(0o600))?;
     std::thread::scope(|scope| -> Result<()> {
-        let mut workers = Vec::new();
-        for (listener, socket, mut volume) in exports {
-            let stop = &stop;
-            let notify = &notify;
-            workers.push(scope.spawn(move || -> Result<()> {
-                bcachefs_kernel::os::sched::linux_thread_init();
-                let result = (|| -> Result<()> {
-                    let mut events = [
-                        PollFd::new(stop, PollFlags::IN),
-                        PollFd::new(&listener, PollFlags::IN),
-                    ];
-                    loop {
-                        match poll(&mut events, None) {
-                            Err(rustix::io::Errno::INTR) => continue,
-                            result => result?,
-                        };
-                        if !events[0].revents().is_empty() {
-                            break;
-                        }
-                        let (stream, _) = listener.accept()?;
-                        if let Err(e) = qtr_nbd::session(stream, &mut volume) {
-                            eprintln!("{}: {e}", socket.0.display());
-                        }
-                        volume.flush()?;
-                    }
-                    Ok(())
-                })();
-                bcachefs_kernel::os::sched::linux_thread_exit();
-                drop(socket);
-                if result.is_err() {
-                    // Wake the other listeners so the pool can exit as a unit.
-                    let _ = notify.shutdown(std::net::Shutdown::Write);
-                }
-                result
-            }));
+        let mut exports = BTreeMap::new();
+        for name in names {
+            exports.insert(name.clone(), start_export(scope, fs, dir, name, &notify)?);
         }
-        println!("ready: {} volumes", workers.len());
+        println!("ready: {} volumes", exports.len());
+        let result = qtr_control::serve(listener, stop, |op| {
+            use Operation::*;
+            let validate =
+                |name: &str| key(name).map_err(|e| Status::invalid_argument(e.to_string()));
+            match &op {
+                List => {
+                    let mut inventory = list(fs).map_err(status)?;
+                    for v in &mut inventory.volumes {
+                        v.exported = exports.contains_key(&v.name);
+                    }
+                    return Ok(inventory);
+                }
+                Export(VolumeName { name }) => {
+                    validate(name)?;
+                    if exports.contains_key(name) {
+                        return Err(Status::already_exists("already exported"));
+                    }
+                    let (_, id) = find(fs, name).map_err(status)?;
+                    subvolume::is_ro(fs, id.subvol)
+                        .map_err(|e| Status::failed_precondition(e.to_string()))?;
+                    exports.insert(
+                        name.clone(),
+                        start_export(scope, fs, dir, name, &notify).map_err(status)?,
+                    );
+                }
+                Unexport(VolumeName { name }) => {
+                    validate(name)?;
+                    let export = exports
+                        .get(name)
+                        .ok_or_else(|| Status::not_found("not exported"))?;
+                    *export
+                        .closing
+                        .try_lock()
+                        .map_err(|_| Status::failed_precondition("client connected"))? = true;
+                    let export = exports.remove(name).unwrap();
+                    drop(export.stop);
+                    export
+                        .worker
+                        .join()
+                        .expect("storage thread panicked")
+                        .map_err(status)?;
+                }
+                Snapshot(CopyVolume { source, name }) | Clone(CopyVolume { source, name }) => {
+                    validate(source)?;
+                    validate(name)?;
+                    let _guard = exports.get(source).map(|e| e.write_gate.lock().unwrap());
+                    fs.journal_flush().map_err(|e| status(e.into()))?;
+                    mutate(fs, op).map_err(status)?;
+                }
+                Create(Resize { name, .. })
+                | Grow(Resize { name, .. })
+                | Delete(VolumeName { name }) => {
+                    validate(name)?;
+                    if let Create(r) | Grow(r) = &op {
+                        bytes(r.size_mib).map_err(|e| Status::invalid_argument(e.to_string()))?;
+                    }
+                    if !matches!(op, Create(_)) && exports.contains_key(name) {
+                        return Err(Status::failed_precondition("unexport the volume first"));
+                    }
+                    if let Grow(r) = &op {
+                        let (_, id) = find(fs, name).map_err(status)?;
+                        subvolume::is_ro(fs, id.subvol)
+                            .map_err(|e| Status::failed_precondition(e.to_string()))?;
+                        if r.size_mib << 20
+                            <= inode::find_by_inum(fs, id)
+                                .map_err(|e| status(e.into()))?
+                                .bi_size
+                        {
+                            return Err(Status::invalid_argument("capacity must increase"));
+                        }
+                    }
+                    mutate(fs, op).map_err(status)?;
+                }
+            }
+            Ok(Inventory::default())
+        });
+        let mut workers = Vec::new();
+        for export in exports.into_values() {
+            drop(export.stop);
+            workers.push(export.worker);
+        }
         for worker in workers {
             worker.join().expect("storage thread panicked")?;
         }
-        Ok(())
+        Ok(result?)
     })
 }
 
-fn run(fs: &Fs, action: Action) -> Result<()> {
-    ensure!(
-        fs.block_bytes() == 4096 && !fs.opts().journal_flush_disabled.get(),
-        "expected 4 KiB blocks and journal flushes"
-    );
+fn mutate(fs: &Fs, action: Operation) -> Result<()> {
     match action {
-        Action::Init { .. } => unreachable!(),
-        Action::List => return list(fs),
-        Action::Create { name, size_mib } => {
+        Operation::Create(Resize { name, size_mib }) => {
             let size = bytes(size_mib)?;
             let dir = create(fs, ROOT, &key(&name)?, None, false)?;
             let result = (|| -> Result<()> {
@@ -345,40 +497,80 @@ fn run(fs: &Fs, action: Action) -> Result<()> {
                 return Err(error);
             }
         }
-        Action::Grow { name, size_mib } => {
+        Operation::Grow(Resize { name, size_mib }) => {
             let (_, data) = find(fs, &name)?;
             Volume::open(fs, data)?.grow(bytes(size_mib)?)?;
         }
-        Action::Snapshot {
+        Operation::Snapshot(CopyVolume {
             ref source,
             ref name,
-        }
-        | Action::Clone {
+        })
+        | Operation::Clone(CopyVolume {
             ref source,
             ref name,
-        } => {
+        }) => {
             let (dir, _) = find(fs, source)?;
             create(
                 fs,
                 ROOT,
                 &key(name)?,
                 Some(dir),
-                matches!(action, Action::Snapshot { .. }),
+                matches!(action, Operation::Snapshot(_)),
             )?;
         }
-        Action::Delete { name } => delete(fs, &name, find(fs, &name)?.0)?,
-        Action::Serve { dir, names } => serve(fs, &dir, &names)?,
+        Operation::Delete(VolumeName { name }) => delete(fs, &name, find(fs, &name)?.0)?,
+        _ => anyhow::bail!("expected a volume mutation"),
     }
     fs.journal_flush()?;
     Ok(())
 }
 
+fn operation(action: Action) -> Result<Operation> {
+    Ok(match action {
+        Action::List => Operation::List,
+        Action::Create { name, size_mib } => Operation::Create(Resize { name, size_mib }),
+        Action::Grow { name, size_mib } => Operation::Grow(Resize { name, size_mib }),
+        Action::Delete { name } => Operation::Delete(VolumeName { name }),
+        Action::Snapshot { source, name } => Operation::Snapshot(CopyVolume { source, name }),
+        Action::Clone { source, name } => Operation::Clone(CopyVolume { source, name }),
+        Action::Export { name } => Operation::Export(VolumeName { name }),
+        Action::Unexport { name } => Operation::Unexport(VolumeName { name }),
+        _ => anyhow::bail!("init and serve require --pool"),
+    })
+}
+
+fn run(fs: &Fs, action: Action) -> Result<()> {
+    ensure!(
+        fs.block_bytes() == 4096 && !fs.opts().journal_flush_disabled.get(),
+        "expected 4 KiB blocks and journal flushes"
+    );
+    match action {
+        Action::Serve { dir, names } => serve(fs, &dir, &names),
+        Action::List => Ok(print_list(list(fs)?)),
+        action => mutate(fs, operation(action)?),
+    }
+}
+
 fn main() -> Result<()> {
     let args = Cli::parse();
-    if let Action::Init { size_mib, .. } = args.command {
-        return init(&args.pool, size_mib);
+    if let Some(path) = args.control {
+        if let Some(inventory) = qtr_control::call(&path, operation(args.command)?)? {
+            print_list(inventory);
+        }
+        return Ok(());
     }
-    let lock = File::options().read(true).write(true).open(&args.pool)?;
+    let pool = args.pool.context("missing pool")?;
+    ensure!(
+        !matches!(
+            args.command,
+            Action::Export { .. } | Action::Unexport { .. }
+        ),
+        "export and unexport require --control"
+    );
+    if let Action::Init { size_mib, .. } = args.command {
+        return init(&pool, size_mib);
+    }
+    let lock = File::options().read(true).write(true).open(&pool)?;
     ensure!(
         lock.metadata()?.is_file() || lock.metadata()?.file_type().is_block_device(),
         "expected pool image or device"

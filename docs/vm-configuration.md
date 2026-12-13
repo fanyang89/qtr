@@ -165,7 +165,7 @@ disks:
     target: vda
 ```
 
-The manifest references an existing socket. qtr does not start the worker or delete the volume on detach. Detach before changing between a local file or block device and NBD. To expand an NBD disk, stop all clients of the pool, stop the worker, run `qtr-storage grow`, and restart the worker before starting the clients.
+The manifest references an existing socket. qtr does not start the worker or delete the volume on detach. Detach before changing between a local file or block device and NBD. To expand an NBD disk, disconnect its client, then [unexport, grow and re-export the volume](local-storage-bcachefs.md#online-volume-management). Other VMs can stay connected.
 
 ### Planned Managed Storage Sources
 

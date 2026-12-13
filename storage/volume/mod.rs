@@ -14,6 +14,7 @@ pub struct Volume<'a> {
     pos: u64,
     size: u64,
     replicas: u32,
+    pub write_gate: std::sync::Arc<std::sync::Mutex<()>>,
 }
 
 fn io_error(error: impl std::fmt::Display) -> io::Error {
@@ -32,6 +33,7 @@ impl<'a> Volume<'a> {
         }
         let replicas = bcachefs_kernel::posix::inode_opts::get_inode(fs, &file).data_replicas;
         Ok(Self {
+            write_gate: Default::default(),
             fs,
             id,
             pos: 0,
@@ -109,6 +111,7 @@ impl Read for Volume<'_> {
 
 impl Write for Volume<'_> {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        let _guard = self.write_gate.lock().map_err(io_error)?;
         if data.is_empty() {
             return Ok(0);
         }
