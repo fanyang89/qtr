@@ -51,6 +51,7 @@ cargo run -- vm --help
 | [Guest kernel tests](docs/guest-kernel-bisect.md) | Test a Linux revision or bisect a guest regression under KVM |
 | [Automated Fedora installation](docs/fedora-installation.md) | Build a Fedora VM from a local DVD ISO |
 | [External storage](docs/external-storage.md) | Register, scan, and connect iSCSI-backed volumes |
+| [Local storage](docs/local-storage-bcachefs.md) | Build the experimental userspace bcachefs worker and attach local NBD volumes |
 | [Deployment](docs/deployment.md) | Build and deploy the RPM with systemd and Ansible |
 | [GitHub Actions](docs/github-actions.md) | Start an ephemeral qtr service for VM-backed CI workloads |
 | [Jepsen smoke test](docs/jepsen-smoke.md) | Validate three real guests, hypervisor faults, and failure cleanup |

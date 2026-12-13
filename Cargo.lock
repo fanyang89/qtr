@@ -1066,6 +1066,7 @@ dependencies = [
  "pkg-config",
  "roxmltree",
  "rusqlite",
+ "rustix",
  "serde",
  "serde_json",
  "serde_yaml",

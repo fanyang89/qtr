@@ -559,7 +559,7 @@ fn fedora_manifest(args: &VmInstallFedoraArgs, disk: &Path, serial_log: &Path) -
             id: Some("root".to_string()),
             disk_type: VmDiskType::File,
             path: disk.to_path_buf(),
-            format: DiskFormat::Qcow2,
+            format: install_disk_format(disk),
             target: Some("vda".to_string()),
             bus: VmDiskBus::VirtioBlk,
             cache: None,
@@ -817,10 +817,21 @@ fn write_atomic(path: &Path, contents: &[u8]) -> Result<()> {
     result.with_context(|| format!("failed to write VM manifest {}", path.display()))
 }
 
+fn install_disk_format(path: &Path) -> DiskFormat {
+    if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("raw"))
+    {
+        DiskFormat::Raw
+    } else {
+        DiskFormat::Qcow2
+    }
+}
+
 fn create_disk_atomic(path: &Path, size_bytes: u64) -> Result<FileIdentity> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    let temp = parent.join(format!(".qtr-disk-{}.qcow2", Uuid::new_v4()));
-    let result = disk::create_image(&temp, DiskFormat::Qcow2, &size_bytes.to_string())
+    let temp = parent.join(format!(".qtr-disk-{}.partial", Uuid::new_v4()));
+    let result = disk::create_image(&temp, install_disk_format(path), &size_bytes.to_string())
         .and_then(|_| fs::hard_link(&temp, path).context("failed to publish disk image"));
     let _ = fs::remove_file(&temp);
     result?;

@@ -164,6 +164,14 @@ pub enum DiskCommand {
 
     #[command(about = "Create a qcow2 overlay from a backing file")]
     Overlay(DiskOverlayArgs),
+
+    #[command(about = "Clone an offline raw disk using filesystem copy-on-write")]
+    Reflink {
+        #[arg(long)]
+        source: PathBuf,
+        #[arg(long)]
+        path: PathBuf,
+    },
 }
 
 #[derive(Debug, Args)]
@@ -511,7 +519,7 @@ pub struct VmInstallFedoraArgs {
     /// Fedora Server DVD x86_64 ISO.
     #[arg(long, value_name = "FILE")]
     pub iso: PathBuf,
-    /// New qcow2 root disk path. The path must not exist.
+    /// New root disk path (.raw for raw, otherwise qcow2). Must not exist.
     #[arg(long, value_name = "FILE")]
     pub disk: PathBuf,
     /// New root disk capacity.

@@ -146,7 +146,10 @@ pub struct VmLaunchIoThreadsSpec {
 pub enum VmLaunchDiskSource {
     File,
     Block,
+    Nbd,
 }
+
+pub const NBD_EXPORT: &str = "rustnbd";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BootDevice {
@@ -433,9 +436,16 @@ fn build_scsi_controller_xml(disks: &[VmLaunchDiskSpec<'_>]) -> String {
 }
 
 pub fn build_disk_xml(disk: &VmLaunchDiskSpec<'_>) -> String {
-    let (disk_type, source_attr) = match disk.source {
-        VmLaunchDiskSource::File => ("file", "file"),
-        VmLaunchDiskSource::Block => ("block", "dev"),
+    let path = escape_xml(&disk.path.display().to_string());
+    let (disk_type, source) = match disk.source {
+        VmLaunchDiskSource::File => ("file", format!("<source file='{path}'/>")),
+        VmLaunchDiskSource::Block => ("block", format!("<source dev='{path}'/>")),
+        VmLaunchDiskSource::Nbd => (
+            "network",
+            format!(
+                "<source protocol='nbd' name='{NBD_EXPORT}'><host transport='unix' socket='{path}'/></source>"
+            ),
+        ),
     };
     let cache = disk
         .cache
@@ -494,14 +504,12 @@ pub fn build_disk_xml(disk: &VmLaunchDiskSpec<'_>) -> String {
 
     format!(
         r#"    <disk type='{disk_type}' device='disk'>
-{driver}      <source {source_attr}='{path}'/>
+{driver}      {source}
       <target dev='{target}' bus='{bus}'/>
 {io_tune}{readonly}{serial}{alias}    </disk>
 "#,
         disk_type = disk_type,
         driver = driver,
-        source_attr = source_attr,
-        path = escape_xml(&disk.path.display().to_string()),
         target = escape_xml(&disk.target),
         bus = escape_xml(&disk.bus),
         io_tune = io_tune,

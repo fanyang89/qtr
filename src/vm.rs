@@ -890,6 +890,7 @@ fn disk_launch_source(disk_type: VmDiskType) -> VmLaunchDiskSource {
     match disk_type {
         VmDiskType::File => VmLaunchDiskSource::File,
         VmDiskType::Block => VmLaunchDiskSource::Block,
+        VmDiskType::Nbd => VmLaunchDiskSource::Nbd,
     }
 }
 
@@ -1244,6 +1245,10 @@ fn patch_disks(
     for (index, disk) in present_disks.iter().enumerate() {
         let matched_index = find_domain_disk_match(&domain_disks, disk)?;
         if let Some(matched_index) = matched_index {
+            let old = &domain_disks[matched_index].disk;
+            if (old.disk_type == VmDiskType::Nbd) != (disk.disk_type == VmDiskType::Nbd) {
+                bail!("detach the old disk before changing between NBD and local storage");
+            }
             domain_disks[matched_index].used = true;
         }
         plans.push((index, disk, matched_index, None::<String>));
@@ -2721,13 +2726,26 @@ fn disks_from_domain_xml(devices: Node<'_, '_>) -> Result<Vec<VmDisk>> {
             let disk_type = parse_disk_type(disk.attribute("type").unwrap_or("file"))?;
             let source = optional_child(disk, "source")
                 .context("domain XML disk is missing source element")?;
-            let source_attr = match disk_type {
-                VmDiskType::File => "file",
-                VmDiskType::Block => "dev",
+            let path = match disk_type {
+                VmDiskType::File => source
+                    .attribute("file")
+                    .context("domain XML disk is missing source file")?,
+                VmDiskType::Block => source
+                    .attribute("dev")
+                    .context("domain XML disk is missing source dev")?,
+                VmDiskType::Nbd => {
+                    let mut hosts = source.children().filter(|n| n.has_tag_name("host"));
+                    let host = hosts.next().context("missing NBD host")?;
+                    if source.attribute("protocol") != Some("nbd")
+                        || source.attribute("name") != Some(domain_xml::NBD_EXPORT)
+                        || host.attribute("transport") != Some("unix")
+                        || hosts.next().is_some()
+                    {
+                        bail!("unsupported network disk; expected a qtr Unix NBD export");
+                    }
+                    host.attribute("socket").context("missing NBD socket")?
+                }
             };
-            let path = source
-                .attribute(source_attr)
-                .with_context(|| format!("domain XML disk is missing source {source_attr}"))?;
             let driver = optional_child(disk, "driver");
             let format = driver
                 .and_then(|driver| driver.attribute("type"))
@@ -2735,7 +2753,7 @@ fn disks_from_domain_xml(devices: Node<'_, '_>) -> Result<Vec<VmDisk>> {
                 .transpose()?
                 .unwrap_or(match disk_type {
                     VmDiskType::File => DiskFormat::Qcow2,
-                    VmDiskType::Block => DiskFormat::Raw,
+                    VmDiskType::Block | VmDiskType::Nbd => DiskFormat::Raw,
                 });
             let target = optional_child(disk, "target")
                 .context("domain XML disk is missing target element")?;
@@ -2901,6 +2919,7 @@ fn parse_disk_type(value: &str) -> Result<VmDiskType> {
     match value {
         "file" => Ok(VmDiskType::File),
         "block" => Ok(VmDiskType::Block),
+        "network" => Ok(VmDiskType::Nbd),
         _ => bail!("unsupported disk type {value:?}"),
     }
 }
@@ -3493,6 +3512,17 @@ fn validate_manifest(manifest: &VmManifest) -> Result<()> {
                 }
                 if disk.format != DiskFormat::Raw {
                     bail!("block disk {} must use format raw", disk.path.display());
+                }
+            }
+            VmDiskType::Nbd => {
+                if !disk.path.is_absolute() || !fs::metadata(&disk.path)?.file_type().is_socket() {
+                    bail!(
+                        "NBD disk {} must be an absolute Unix socket path",
+                        disk.path.display()
+                    );
+                }
+                if disk.format != DiskFormat::Raw {
+                    bail!("NBD disk {} must use format raw", disk.path.display());
                 }
             }
         }
@@ -5385,6 +5415,11 @@ pub fn resize_disk_by_name(
         .with_context(|| format!("failed to read domain {name} XML"))
         .map_err(VmApiError::Internal)?;
     let disk = find_disk_for_resize(&xml, disk_selector)?;
+    if disk.disk_type == VmDiskType::Nbd {
+        return Err(VmApiError::Conflict(anyhow::anyhow!(
+            "stop the VM and grow the offline volume with qtr-storage"
+        )));
+    }
     let target = disk
         .target
         .clone()
@@ -8166,6 +8201,38 @@ disks:
             serial: VmDiskSerial::default(),
             io_tune: VmDiskIoTuneConfig::default(),
         }
+    }
+
+    #[test]
+    fn nbd_disk_round_trips_and_replaces_only_its_socket() {
+        let dir = TestDiskDir::new();
+        let mut disk = test_file_disk("", Some("vda"), VmDiskBus::VirtioBlk);
+        disk.disk_type = VmDiskType::Nbd;
+        disk.format = DiskFormat::Raw;
+        disk.path = dir.0.join("a&b.sock");
+        let _socket = std::os::unix::net::UnixListener::bind(&disk.path).unwrap();
+        validate_manifest(&test_manifest(vec![disk.clone()])).unwrap();
+        let xml = format!(
+            "<devices>{}</devices>",
+            domain_xml::build_disk_xml(&launch_disk_spec(&disk, "vda".into(), None))
+        );
+        let doc = Document::parse(&xml).unwrap();
+        let loaded = disks_from_domain_xml(doc.root_element()).unwrap();
+        assert!(same_disk_identity(&loaded[0], &disk));
+        let wrong = xml.replace("protocol='nbd'", "protocol='iscsi'");
+        assert!(disks_from_domain_xml(Document::parse(&wrong).unwrap().root_element()).is_err());
+        disk.path = dir.0.join("new.sock");
+        let patched = build_patched_disk_xml(
+            &xml,
+            doc.root_element().first_element_child().unwrap(),
+            &disk,
+            0,
+            None,
+        );
+        assert_eq!(patched.matches("<host ").count(), 1);
+        assert!(patched.contains("new.sock"));
+        disk.path = dir.create_disk("regular");
+        assert!(validate_manifest(&test_manifest(vec![disk])).is_err());
     }
 
     struct TestDiskDir(PathBuf);
