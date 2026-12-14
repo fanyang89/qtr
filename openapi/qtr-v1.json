@@ -17,7 +17,7 @@
         "operationId": "health",
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
@@ -37,7 +37,7 @@
         "operationId": "list_images",
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
@@ -50,7 +50,7 @@
             }
           },
           "401": {
-            "description": "",
+            "description": "Unauthorized",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -60,7 +60,7 @@
             }
           },
           "500": {
-            "description": "",
+            "description": "Internal Server Error",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -93,7 +93,7 @@
         },
         "responses": {
           "201": {
-            "description": "",
+            "description": "Created",
             "content": {
               "application/json": {
                 "schema": {
@@ -103,7 +103,7 @@
             }
           },
           "400": {
-            "description": "",
+            "description": "Bad Request",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -113,7 +113,7 @@
             }
           },
           "401": {
-            "description": "",
+            "description": "Unauthorized",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -123,7 +123,7 @@
             }
           },
           "409": {
-            "description": "",
+            "description": "Conflict",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -133,7 +133,7 @@
             }
           },
           "500": {
-            "description": "",
+            "description": "Internal Server Error",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -180,7 +180,7 @@
         },
         "responses": {
           "201": {
-            "description": "",
+            "description": "Created",
             "content": {
               "application/json": {
                 "schema": {
@@ -190,7 +190,7 @@
             }
           },
           "400": {
-            "description": "",
+            "description": "Bad Request",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -200,7 +200,7 @@
             }
           },
           "401": {
-            "description": "",
+            "description": "Unauthorized",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -210,7 +210,7 @@
             }
           },
           "409": {
-            "description": "",
+            "description": "Conflict",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -220,7 +220,7 @@
             }
           },
           "413": {
-            "description": "",
+            "description": "Payload Too Large",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -230,7 +230,7 @@
             }
           },
           "415": {
-            "description": "",
+            "description": "Unsupported Media Type",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -240,7 +240,7 @@
             }
           },
           "500": {
-            "description": "",
+            "description": "Internal Server Error",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -274,10 +274,10 @@
         ],
         "responses": {
           "204": {
-            "description": ""
+            "description": "No Content"
           },
           "400": {
-            "description": "",
+            "description": "Bad Request",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -287,7 +287,7 @@
             }
           },
           "401": {
-            "description": "",
+            "description": "Unauthorized",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -297,7 +297,7 @@
             }
           },
           "404": {
-            "description": "",
+            "description": "Not Found",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -307,7 +307,7 @@
             }
           },
           "409": {
-            "description": "",
+            "description": "Conflict",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -317,7 +317,7 @@
             }
           },
           "500": {
-            "description": "",
+            "description": "Internal Server Error",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -363,7 +363,7 @@
         },
         "responses": {
           "201": {
-            "description": "",
+            "description": "Created",
             "content": {
               "application/json": {
                 "schema": {
@@ -373,7 +373,7 @@
             }
           },
           "400": {
-            "description": "",
+            "description": "Bad Request",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -383,7 +383,7 @@
             }
           },
           "401": {
-            "description": "",
+            "description": "Unauthorized",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -393,7 +393,7 @@
             }
           },
           "404": {
-            "description": "",
+            "description": "Not Found",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -403,7 +403,7 @@
             }
           },
           "409": {
-            "description": "",
+            "description": "Conflict",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -413,7 +413,7 @@
             }
           },
           "500": {
-            "description": "",
+            "description": "Internal Server Error",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -459,7 +459,7 @@
         },
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
@@ -469,7 +469,7 @@
             }
           },
           "400": {
-            "description": "",
+            "description": "Bad Request",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -479,7 +479,7 @@
             }
           },
           "401": {
-            "description": "",
+            "description": "Unauthorized",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -489,7 +489,7 @@
             }
           },
           "404": {
-            "description": "",
+            "description": "Not Found",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -499,7 +499,7 @@
             }
           },
           "409": {
-            "description": "",
+            "description": "Conflict",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -509,7 +509,7 @@
             }
           },
           "500": {
-            "description": "",
+            "description": "Internal Server Error",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -534,7 +534,7 @@
         "operationId": "list_install_jobs",
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
@@ -547,7 +547,7 @@
             }
           },
           "401": {
-            "description": "",
+            "description": "Unauthorized",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -557,7 +557,7 @@
             }
           },
           "500": {
-            "description": "",
+            "description": "Internal Server Error",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -590,7 +590,7 @@
         },
         "responses": {
           "202": {
-            "description": "",
+            "description": "Accepted",
             "content": {
               "application/json": {
                 "schema": {
@@ -600,7 +600,7 @@
             }
           },
           "400": {
-            "description": "",
+            "description": "Bad Request",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -610,7 +610,7 @@
             }
           },
           "401": {
-            "description": "",
+            "description": "Unauthorized",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -620,7 +620,7 @@
             }
           },
           "409": {
-            "description": "",
+            "description": "Conflict",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -630,7 +630,7 @@
             }
           },
           "500": {
-            "description": "",
+            "description": "Internal Server Error",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -666,7 +666,7 @@
         ],
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
@@ -676,7 +676,7 @@
             }
           },
           "401": {
-            "description": "",
+            "description": "Unauthorized",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -686,7 +686,7 @@
             }
           },
           "404": {
-            "description": "",
+            "description": "Not Found",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -722,7 +722,7 @@
         ],
         "responses": {
           "202": {
-            "description": "",
+            "description": "Accepted",
             "content": {
               "application/json": {
                 "schema": {
@@ -732,7 +732,7 @@
             }
           },
           "401": {
-            "description": "",
+            "description": "Unauthorized",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -742,7 +742,7 @@
             }
           },
           "404": {
-            "description": "",
+            "description": "Not Found",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -767,7 +767,7 @@
         "operationId": "list_media",
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
@@ -780,7 +780,7 @@
             }
           },
           "401": {
-            "description": "",
+            "description": "Unauthorized",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -790,7 +790,7 @@
             }
           },
           "500": {
-            "description": "",
+            "description": "Internal Server Error",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -825,7 +825,7 @@
         },
         "responses": {
           "201": {
-            "description": "",
+            "description": "Created",
             "content": {
               "application/json": {
                 "schema": {
@@ -835,7 +835,7 @@
             }
           },
           "400": {
-            "description": "",
+            "description": "Bad Request",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -845,7 +845,7 @@
             }
           },
           "401": {
-            "description": "",
+            "description": "Unauthorized",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -855,7 +855,7 @@
             }
           },
           "409": {
-            "description": "",
+            "description": "Conflict",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -865,7 +865,7 @@
             }
           },
           "413": {
-            "description": "",
+            "description": "Payload Too Large",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -875,7 +875,7 @@
             }
           },
           "500": {
-            "description": "",
+            "description": "Internal Server Error",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -922,7 +922,7 @@
         },
         "responses": {
           "201": {
-            "description": "",
+            "description": "Created",
             "content": {
               "application/json": {
                 "schema": {
@@ -932,7 +932,7 @@
             }
           },
           "400": {
-            "description": "",
+            "description": "Bad Request",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -942,7 +942,7 @@
             }
           },
           "401": {
-            "description": "",
+            "description": "Unauthorized",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -952,7 +952,7 @@
             }
           },
           "409": {
-            "description": "",
+            "description": "Conflict",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -962,7 +962,7 @@
             }
           },
           "413": {
-            "description": "",
+            "description": "Payload Too Large",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -972,7 +972,7 @@
             }
           },
           "415": {
-            "description": "",
+            "description": "Unsupported Media Type",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1006,10 +1006,10 @@
         ],
         "responses": {
           "204": {
-            "description": ""
+            "description": "No Content"
           },
           "400": {
-            "description": "",
+            "description": "Bad Request",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1019,7 +1019,7 @@
             }
           },
           "401": {
-            "description": "",
+            "description": "Unauthorized",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1029,7 +1029,7 @@
             }
           },
           "404": {
-            "description": "",
+            "description": "Not Found",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1039,7 +1039,7 @@
             }
           },
           "409": {
-            "description": "",
+            "description": "Conflict",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1064,7 +1064,7 @@
         "operationId": "list_networks",
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
@@ -1077,7 +1077,7 @@
             }
           },
           "401": {
-            "description": "",
+            "description": "Unauthorized",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1087,7 +1087,7 @@
             }
           },
           "500": {
-            "description": "",
+            "description": "Internal Server Error",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1112,7 +1112,7 @@
         "operationId": "list_runs",
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
@@ -1125,7 +1125,7 @@
             }
           },
           "401": {
-            "description": "",
+            "description": "Unauthorized",
             "content": {
               "application/json": {
                 "schema": {
@@ -1135,7 +1135,7 @@
             }
           },
           "500": {
-            "description": "",
+            "description": "Internal Server Error",
             "content": {
               "application/json": {
                 "schema": {
@@ -1170,7 +1170,7 @@
         ],
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
@@ -1180,7 +1180,7 @@
             }
           },
           "401": {
-            "description": "",
+            "description": "Unauthorized",
             "content": {
               "application/json": {
                 "schema": {
@@ -1190,7 +1190,7 @@
             }
           },
           "404": {
-            "description": "",
+            "description": "Not Found",
             "content": {
               "application/json": {
                 "schema": {
@@ -1200,7 +1200,7 @@
             }
           },
           "500": {
-            "description": "",
+            "description": "Internal Server Error",
             "content": {
               "application/json": {
                 "schema": {
@@ -1234,7 +1234,7 @@
         ],
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
@@ -1244,7 +1244,7 @@
             }
           },
           "400": {
-            "description": "",
+            "description": "Bad Request",
             "content": {
               "application/json": {
                 "schema": {
@@ -1254,7 +1254,7 @@
             }
           },
           "401": {
-            "description": "",
+            "description": "Unauthorized",
             "content": {
               "application/json": {
                 "schema": {
@@ -1264,7 +1264,7 @@
             }
           },
           "500": {
-            "description": "",
+            "description": "Internal Server Error",
             "content": {
               "application/json": {
                 "schema": {
@@ -1299,7 +1299,7 @@
         ],
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
@@ -1309,7 +1309,7 @@
             }
           },
           "401": {
-            "description": "",
+            "description": "Unauthorized",
             "content": {
               "application/json": {
                 "schema": {
@@ -1319,7 +1319,7 @@
             }
           },
           "404": {
-            "description": "",
+            "description": "Not Found",
             "content": {
               "application/json": {
                 "schema": {
@@ -1329,7 +1329,7 @@
             }
           },
           "409": {
-            "description": "",
+            "description": "Conflict",
             "content": {
               "application/json": {
                 "schema": {
@@ -1339,7 +1339,7 @@
             }
           },
           "500": {
-            "description": "",
+            "description": "Internal Server Error",
             "content": {
               "application/json": {
                 "schema": {
@@ -1384,7 +1384,7 @@
         },
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
@@ -1394,7 +1394,7 @@
             }
           },
           "400": {
-            "description": "",
+            "description": "Bad Request",
             "content": {
               "application/json": {
                 "schema": {
@@ -1404,7 +1404,7 @@
             }
           },
           "401": {
-            "description": "",
+            "description": "Unauthorized",
             "content": {
               "application/json": {
                 "schema": {
@@ -1414,7 +1414,7 @@
             }
           },
           "404": {
-            "description": "",
+            "description": "Not Found",
             "content": {
               "application/json": {
                 "schema": {
@@ -1424,7 +1424,7 @@
             }
           },
           "409": {
-            "description": "",
+            "description": "Conflict",
             "content": {
               "application/json": {
                 "schema": {
@@ -1434,7 +1434,7 @@
             }
           },
           "413": {
-            "description": "",
+            "description": "Payload Too Large",
             "content": {
               "application/json": {
                 "schema": {
@@ -1444,7 +1444,7 @@
             }
           },
           "500": {
-            "description": "",
+            "description": "Internal Server Error",
             "content": {
               "application/json": {
                 "schema": {
@@ -1469,10 +1469,10 @@
         "operationId": "session",
         "responses": {
           "204": {
-            "description": ""
+            "description": "No Content"
           },
           "401": {
-            "description": "",
+            "description": "Unauthorized",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1497,7 +1497,7 @@
         "operationId": "list_vms",
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
@@ -1510,7 +1510,7 @@
             }
           },
           "401": {
-            "description": "",
+            "description": "Unauthorized",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1520,7 +1520,7 @@
             }
           },
           "500": {
-            "description": "",
+            "description": "Internal Server Error",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1553,7 +1553,7 @@
         },
         "responses": {
           "201": {
-            "description": "",
+            "description": "Created",
             "content": {
               "application/json": {
                 "schema": {
@@ -1563,7 +1563,7 @@
             }
           },
           "400": {
-            "description": "",
+            "description": "Bad Request",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1573,7 +1573,7 @@
             }
           },
           "401": {
-            "description": "",
+            "description": "Unauthorized",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1583,7 +1583,7 @@
             }
           },
           "409": {
-            "description": "",
+            "description": "Conflict",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1619,7 +1619,7 @@
         ],
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
@@ -1629,7 +1629,7 @@
             }
           },
           "401": {
-            "description": "",
+            "description": "Unauthorized",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1639,7 +1639,7 @@
             }
           },
           "404": {
-            "description": "",
+            "description": "Not Found",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1683,7 +1683,7 @@
         },
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
@@ -1693,7 +1693,7 @@
             }
           },
           "400": {
-            "description": "",
+            "description": "Bad Request",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1703,7 +1703,7 @@
             }
           },
           "401": {
-            "description": "",
+            "description": "Unauthorized",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1713,7 +1713,7 @@
             }
           },
           "404": {
-            "description": "",
+            "description": "Not Found",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1747,10 +1747,10 @@
         ],
         "responses": {
           "204": {
-            "description": ""
+            "description": "No Content"
           },
           "401": {
-            "description": "",
+            "description": "Unauthorized",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1760,7 +1760,7 @@
             }
           },
           "404": {
-            "description": "",
+            "description": "Not Found",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1770,7 +1770,7 @@
             }
           },
           "409": {
-            "description": "",
+            "description": "Conflict",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1816,7 +1816,7 @@
         },
         "responses": {
           "201": {
-            "description": "",
+            "description": "Created",
             "content": {
               "application/json": {
                 "schema": {
@@ -1826,7 +1826,7 @@
             }
           },
           "400": {
-            "description": "",
+            "description": "Bad Request",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1836,7 +1836,7 @@
             }
           },
           "401": {
-            "description": "",
+            "description": "Unauthorized",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1846,7 +1846,7 @@
             }
           },
           "404": {
-            "description": "",
+            "description": "Not Found",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1856,7 +1856,7 @@
             }
           },
           "409": {
-            "description": "",
+            "description": "Conflict",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1866,7 +1866,7 @@
             }
           },
           "500": {
-            "description": "",
+            "description": "Internal Server Error",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1911,7 +1911,7 @@
         ],
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
@@ -1921,7 +1921,7 @@
             }
           },
           "400": {
-            "description": "",
+            "description": "Bad Request",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1931,7 +1931,7 @@
             }
           },
           "401": {
-            "description": "",
+            "description": "Unauthorized",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1941,7 +1941,7 @@
             }
           },
           "404": {
-            "description": "",
+            "description": "Not Found",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1951,7 +1951,7 @@
             }
           },
           "409": {
-            "description": "",
+            "description": "Conflict",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1961,7 +1961,7 @@
             }
           },
           "500": {
-            "description": "",
+            "description": "Internal Server Error",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2016,7 +2016,7 @@
         },
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
@@ -2026,7 +2026,7 @@
             }
           },
           "400": {
-            "description": "",
+            "description": "Bad Request",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2036,7 +2036,7 @@
             }
           },
           "401": {
-            "description": "",
+            "description": "Unauthorized",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2046,7 +2046,7 @@
             }
           },
           "404": {
-            "description": "",
+            "description": "Not Found",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2056,7 +2056,7 @@
             }
           },
           "409": {
-            "description": "",
+            "description": "Conflict",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2066,7 +2066,7 @@
             }
           },
           "500": {
-            "description": "",
+            "description": "Internal Server Error",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2109,7 +2109,7 @@
         ],
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
@@ -2119,7 +2119,7 @@
             }
           },
           "400": {
-            "description": "",
+            "description": "Bad Request",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2129,7 +2129,7 @@
             }
           },
           "401": {
-            "description": "",
+            "description": "Unauthorized",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2139,7 +2139,7 @@
             }
           },
           "404": {
-            "description": "",
+            "description": "Not Found",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2149,7 +2149,7 @@
             }
           },
           "409": {
-            "description": "",
+            "description": "Conflict",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2159,7 +2159,7 @@
             }
           },
           "500": {
-            "description": "",
+            "description": "Internal Server Error",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2195,10 +2195,10 @@
         ],
         "responses": {
           "204": {
-            "description": ""
+            "description": "No Content"
           },
           "401": {
-            "description": "",
+            "description": "Unauthorized",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2208,7 +2208,7 @@
             }
           },
           "404": {
-            "description": "",
+            "description": "Not Found",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2218,7 +2218,7 @@
             }
           },
           "409": {
-            "description": "",
+            "description": "Conflict",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2273,7 +2273,7 @@
         },
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
@@ -2283,7 +2283,7 @@
             }
           },
           "400": {
-            "description": "",
+            "description": "Bad Request",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2293,7 +2293,7 @@
             }
           },
           "401": {
-            "description": "",
+            "description": "Unauthorized",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2303,7 +2303,7 @@
             }
           },
           "404": {
-            "description": "",
+            "description": "Not Found",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2313,7 +2313,7 @@
             }
           },
           "409": {
-            "description": "",
+            "description": "Conflict",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2356,7 +2356,7 @@
         ],
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
@@ -2366,7 +2366,7 @@
             }
           },
           "400": {
-            "description": "",
+            "description": "Bad Request",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2376,7 +2376,7 @@
             }
           },
           "401": {
-            "description": "",
+            "description": "Unauthorized",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2386,7 +2386,7 @@
             }
           },
           "404": {
-            "description": "",
+            "description": "Not Found",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2396,7 +2396,7 @@
             }
           },
           "409": {
-            "description": "",
+            "description": "Conflict",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2432,7 +2432,7 @@
         ],
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
@@ -2442,7 +2442,7 @@
             }
           },
           "401": {
-            "description": "",
+            "description": "Unauthorized",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2452,7 +2452,7 @@
             }
           },
           "404": {
-            "description": "",
+            "description": "Not Found",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2462,7 +2462,7 @@
             }
           },
           "409": {
-            "description": "",
+            "description": "Conflict",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2472,7 +2472,7 @@
             }
           },
           "500": {
-            "description": "",
+            "description": "Internal Server Error",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2508,10 +2508,10 @@
         ],
         "responses": {
           "204": {
-            "description": ""
+            "description": "No Content"
           },
           "401": {
-            "description": "",
+            "description": "Unauthorized",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2521,7 +2521,7 @@
             }
           },
           "404": {
-            "description": "",
+            "description": "Not Found",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2531,7 +2531,7 @@
             }
           },
           "409": {
-            "description": "",
+            "description": "Conflict",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2541,7 +2541,7 @@
             }
           },
           "500": {
-            "description": "",
+            "description": "Internal Server Error",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2577,10 +2577,10 @@
         ],
         "responses": {
           "204": {
-            "description": ""
+            "description": "No Content"
           },
           "401": {
-            "description": "",
+            "description": "Unauthorized",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2590,7 +2590,7 @@
             }
           },
           "404": {
-            "description": "",
+            "description": "Not Found",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2600,7 +2600,7 @@
             }
           },
           "409": {
-            "description": "",
+            "description": "Conflict",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2610,7 +2610,7 @@
             }
           },
           "500": {
-            "description": "",
+            "description": "Internal Server Error",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2646,10 +2646,10 @@
         ],
         "responses": {
           "204": {
-            "description": ""
+            "description": "No Content"
           },
           "401": {
-            "description": "",
+            "description": "Unauthorized",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2659,7 +2659,7 @@
             }
           },
           "404": {
-            "description": "",
+            "description": "Not Found",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2669,7 +2669,7 @@
             }
           },
           "409": {
-            "description": "",
+            "description": "Conflict",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2679,7 +2679,7 @@
             }
           },
           "500": {
-            "description": "",
+            "description": "Internal Server Error",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2715,10 +2715,10 @@
         ],
         "responses": {
           "204": {
-            "description": ""
+            "description": "No Content"
           },
           "401": {
-            "description": "",
+            "description": "Unauthorized",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2728,7 +2728,7 @@
             }
           },
           "404": {
-            "description": "",
+            "description": "Not Found",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2738,7 +2738,7 @@
             }
           },
           "409": {
-            "description": "",
+            "description": "Conflict",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2774,10 +2774,10 @@
         ],
         "responses": {
           "204": {
-            "description": ""
+            "description": "No Content"
           },
           "401": {
-            "description": "",
+            "description": "Unauthorized",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2787,7 +2787,7 @@
             }
           },
           "404": {
-            "description": "",
+            "description": "Not Found",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2797,7 +2797,7 @@
             }
           },
           "409": {
-            "description": "",
+            "description": "Conflict",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2833,10 +2833,10 @@
         ],
         "responses": {
           "204": {
-            "description": ""
+            "description": "No Content"
           },
           "401": {
-            "description": "",
+            "description": "Unauthorized",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2846,7 +2846,7 @@
             }
           },
           "404": {
-            "description": "",
+            "description": "Not Found",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2856,7 +2856,7 @@
             }
           },
           "409": {
-            "description": "",
+            "description": "Conflict",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2866,7 +2866,7 @@
             }
           },
           "500": {
-            "description": "",
+            "description": "Internal Server Error",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2914,7 +2914,7 @@
             "description": "WebSocket upgrade"
           },
           "401": {
-            "description": "",
+            "description": "Unauthorized",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2924,7 +2924,7 @@
             }
           },
           "403": {
-            "description": "",
+            "description": "Forbidden",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2955,7 +2955,7 @@
         ],
         "responses": {
           "201": {
-            "description": "",
+            "description": "Created",
             "content": {
               "application/json": {
                 "schema": {
@@ -2965,7 +2965,7 @@
             }
           },
           "401": {
-            "description": "",
+            "description": "Unauthorized",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2975,7 +2975,7 @@
             }
           },
           "404": {
-            "description": "",
+            "description": "Not Found",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2985,7 +2985,7 @@
             }
           },
           "409": {
-            "description": "",
+            "description": "Conflict",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3476,10 +3476,10 @@
           "format": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/DiskFormat"
               },
               {
-                "$ref": "#/components/schemas/DiskFormat"
+                "type": "null"
               }
             ]
           },
@@ -3801,10 +3801,10 @@
           "ioThreads": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/VmIoThreads"
               },
               {
-                "$ref": "#/components/schemas/VmIoThreads"
+                "type": "null"
               }
             ]
           },
@@ -3837,10 +3837,10 @@
           "numaTune": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/VmNumaTune"
               },
               {
-                "$ref": "#/components/schemas/VmNumaTune"
+                "type": "null"
               }
             ]
           },
@@ -3853,10 +3853,10 @@
           "vcpuTune": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/VmVcpuTune"
               },
               {
-                "$ref": "#/components/schemas/VmVcpuTune"
+                "type": "null"
               }
             ]
           },
@@ -4147,10 +4147,10 @@
           "mode": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/VmNumaMode"
               },
               {
-                "$ref": "#/components/schemas/VmNumaMode"
+                "type": "null"
               }
             ]
           },
@@ -4163,10 +4163,10 @@
           "placement": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/VmNumaPlacement"
               },
               {
-                "$ref": "#/components/schemas/VmNumaPlacement"
+                "type": "null"
               }
             ]
           }
@@ -4201,10 +4201,10 @@
           "memory": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/VmNumaMemory"
               },
               {
-                "$ref": "#/components/schemas/VmNumaMemory"
+                "type": "null"
               }
             ]
           }
@@ -4263,10 +4263,10 @@
           "ioThreads": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/VmIoThreads"
               },
               {
-                "$ref": "#/components/schemas/VmIoThreads"
+                "type": "null"
               }
             ]
           },
@@ -4281,10 +4281,10 @@
           "metrics": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/VmMetrics"
               },
               {
-                "$ref": "#/components/schemas/VmMetrics"
+                "type": "null"
               }
             ]
           },
@@ -4382,10 +4382,10 @@
           "cache": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/VmDiskCache"
               },
               {
-                "$ref": "#/components/schemas/VmDiskCache"
+                "type": "null"
               }
             ]
           },
@@ -4395,10 +4395,10 @@
           "io": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/VmDiskIoConfig"
               },
               {
-                "$ref": "#/components/schemas/VmDiskIoConfig"
+                "type": "null"
               }
             ]
           },
@@ -4437,10 +4437,10 @@
           "emulatorPin": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/VmCpuPin"
               },
               {
-                "$ref": "#/components/schemas/VmCpuPin"
+                "type": "null"
               }
             ]
           },

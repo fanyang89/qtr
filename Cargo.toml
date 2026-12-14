@@ -29,9 +29,9 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-uti
 tower-http = { version = "0.7", features = ["fs", "trace", "cors"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-utoipa = { version = "5.5", features = ["axum_extras", "uuid"] }
-utoipa-axum = "0.2"
-utoipa-swagger-ui = { version = "9.0", features = ["axum"] }
+utoipa = { version = "6.0", features = ["axum_extras", "uuid"] }
+utoipa-axum = "0.3"
+utoipa-swagger-ui = { version = "10.0.2", features = ["axum"] }
 uuid = { version = "1.10", features = ["v4", "serde"] }
 virt = { version = "0.4.3", features = ["qemu"] }
 which = "8"

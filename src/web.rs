@@ -748,14 +748,38 @@ fn documented_api(state: &AppState) -> (Router<AppState>, utoipa::openapi::OpenA
         .routes(routes!(vnc_ws))
         .merge(protected_api);
     let mut documented = OpenApiRouter::with_openapi(ApiDoc::openapi()).nest("/api/v1", api);
-    documented
-        .get_openapi_mut()
-        .components
-        .get_or_insert_default()
-        .add_security_scheme(
-            "bearerAuth",
-            SecurityScheme::Http(HttpBuilder::new().scheme(HttpAuthScheme::Bearer).build()),
-        );
+    let spec = documented.get_openapi_mut();
+    // OpenAPI 3.1 requires a description, but utoipa 6 omits empty strings.
+    for path in spec.paths.paths.values_mut() {
+        let operations = [
+            &mut path.get,
+            &mut path.put,
+            &mut path.post,
+            &mut path.delete,
+            &mut path.options,
+            &mut path.head,
+            &mut path.patch,
+            &mut path.trace,
+        ];
+        for operation in operations.into_iter().flatten() {
+            for (code, response) in &mut operation.responses.responses {
+                if let utoipa::openapi::RefOr::T(response) = response
+                    && response.description.is_empty()
+                {
+                    response.description = code
+                        .parse::<StatusCode>()
+                        .ok()
+                        .and_then(|status| status.canonical_reason())
+                        .unwrap_or("Response")
+                        .to_owned();
+                }
+            }
+        }
+    }
+    spec.components.get_or_insert_default().add_security_scheme(
+        "bearerAuth",
+        SecurityScheme::Http(HttpBuilder::new().scheme(HttpAuthScheme::Bearer).build()),
+    );
     documented.split_for_parts()
 }
 
