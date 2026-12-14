@@ -106,7 +106,7 @@ tasks:
   build:spdk:
     desc: Build the pinned SPDK vhost target and RPC client
     cmds:
-      - bash storage/spdk/build.sh
+      - cargo build --locked --release --features spdk
 
   test:spdk:
     desc: Smoke-test the built vhost target with a memory-backed disk

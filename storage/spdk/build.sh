@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-out=$(realpath -m "${1:-target/qtr-spdk}")
+out=$(realpath -m "$1")
 mkdir -p "$out/cache"
 work=$(mktemp -d "$out/build.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
@@ -48,7 +48,7 @@ export GIT_CEILING_DIRECTORIES="$out"
 ./configure --with-vhost --without-nvme-cuse --without-fsdev \
     --without-virtio --without-isal-crypto --disable-tests \
     --disable-unit-tests --disable-examples --disable-apps
-args=(-j"${JOBS:-$(nproc)}" SPDK_GIT_COMMIT="${spdk_rev:0:12}")
+args=(-j"$JOBS" SPDK_GIT_COMMIT="${spdk_rev:0:12}")
 make "${args[@]}"
 make -C app/vhost "${args[@]}"
 install -m755 build/bin/vhost "$out/vhost"
