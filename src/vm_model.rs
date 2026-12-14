@@ -469,32 +469,32 @@ impl VmMemory {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(try_from = "VmDiskEntry", into = "VmDiskWire")]
 pub struct VmDisk {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
-    #[serde(default = "default_vm_disk_type", rename = "type")]
     pub disk_type: VmDiskType,
     pub path: PathBuf,
     pub format: DiskFormat,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
-    #[serde(default)]
     pub bus: VmDiskBus,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub cache: Option<VmDiskCache>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub io: Option<VmDiskIoConfig>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub discard: Option<VmDiskDiscard>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub detect_zeroes: Option<VmDiskDetectZeroes>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub readonly: Option<bool>,
-    #[serde(default, skip_serializing_if = "VmDiskSerial::is_preserve")]
     pub serial: VmDiskSerial,
-    #[serde(default, skip_serializing_if = "VmDiskIoTuneConfig::is_preserve")]
     pub io_tune: VmDiskIoTuneConfig,
+}
+
+impl TryFrom<VmDiskEntry> for VmDisk {
+    type Error = &'static str;
+
+    fn try_from(entry: VmDiskEntry) -> Result<Self, Self::Error> {
+        match entry {
+            VmDiskEntry::Present(disk) => Ok(disk),
+            VmDiskEntry::Absent { .. } => Err("expected a present disk"),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -562,9 +562,23 @@ impl<'de> Deserialize<'de> for VmDiskEntry {
     where
         D: Deserializer<'de>,
     {
-        let wire = VmDiskWire::deserialize(deserializer)?;
+        let mut wire = VmDiskWire::deserialize(deserializer)?;
         match wire.state {
             VmDeviceState::Present => {
+                if let Some(volume) = wire.volume {
+                    if wire.path.is_some()
+                        || wire.disk_type.is_some_and(|t| t != VmDiskType::Nbd)
+                        || wire.format.is_some_and(|f| f != DiskFormat::Raw)
+                    {
+                        return Err(D::Error::custom(
+                            "volume requires type nbd, format raw and no path",
+                        ));
+                    }
+                    wire.path =
+                        Some(crate::storage::volume_path(&volume).map_err(D::Error::custom)?);
+                    wire.disk_type = Some(VmDiskType::Nbd);
+                    wire.format = Some(DiskFormat::Raw);
+                }
                 let path = wire.path.ok_or_else(|| D::Error::missing_field("path"))?;
                 let format = wire
                     .format
@@ -587,7 +601,8 @@ impl<'de> Deserialize<'de> for VmDiskEntry {
             }
             VmDeviceState::Absent => {
                 let id = wire.id.ok_or_else(|| D::Error::missing_field("id"))?;
-                if wire.path.is_some()
+                if wire.volume.is_some()
+                    || wire.path.is_some()
                     || wire.format.is_some()
                     || wire.disk_type.is_some()
                     || wire.target.is_some()
@@ -623,27 +638,65 @@ struct VmAbsentDeviceWire<'a> {
     state: VmDeviceState,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct VmDiskWire {
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     state: VmDeviceState,
+    #[serde(skip_serializing_if = "Option::is_none")]
     id: Option<String>,
-    #[serde(rename = "type")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    volume: Option<String>,
+    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
     disk_type: Option<VmDiskType>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     path: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     format: Option<DiskFormat>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     target: Option<String>,
     bus: Option<VmDiskBus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     cache: Option<VmDiskCache>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     io: Option<VmDiskIoConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     discard: Option<VmDiskDiscard>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     detect_zeroes: Option<VmDiskDetectZeroes>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     readonly: Option<bool>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "VmDiskSerial::is_preserve")]
     serial: VmDiskSerial,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "VmDiskIoTuneConfig::is_preserve")]
     io_tune: VmDiskIoTuneConfig,
+}
+
+impl From<VmDisk> for VmDiskWire {
+    fn from(disk: VmDisk) -> Self {
+        let volume = if disk.disk_type == VmDiskType::Nbd && disk.format == DiskFormat::Raw {
+            crate::storage::volume_name(&disk.path)
+        } else {
+            None
+        };
+        Self {
+            state: VmDeviceState::Present,
+            id: disk.id,
+            disk_type: volume.is_none().then_some(disk.disk_type),
+            path: volume.is_none().then_some(disk.path),
+            format: volume.is_none().then_some(disk.format),
+            volume,
+            target: disk.target,
+            bus: Some(disk.bus),
+            cache: disk.cache,
+            io: disk.io,
+            discard: disk.discard,
+            detect_zeroes: disk.detect_zeroes,
+            readonly: disk.readonly,
+            serial: disk.serial,
+            io_tune: disk.io_tune,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -1005,8 +1058,4 @@ fn default_vm_graphics() -> GraphicsMode {
 
 fn default_vm_vnc_listen() -> String {
     "127.0.0.1".to_string()
-}
-
-fn default_vm_disk_type() -> VmDiskType {
-    VmDiskType::File
 }

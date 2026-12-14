@@ -151,6 +151,21 @@ disks:
 
 Detach updates only the inactive libvirt domain definition. It never deletes the disk file, block device, or storage volume. Omitting an existing disk without `state: absent` remains an error.
 
+### Managed local disks
+
+Use a [local storage volume](local-storage-bcachefs.md) instead of a host path:
+
+```yaml
+disks:
+  - id: root
+    volume: optane0/root
+    bus: virtio
+```
+
+`volume` identifies the pool and volume, while `id` identifies the guest device.
+Omit `path`, `type` and `format`. Start the guest through qtr so it can start
+the local worker and prepare the disk before libvirt starts QEMU.
+
 ### Local NBD disks
 
 Start [qtr-storage](local-storage-bcachefs.md) before `vm apply`. Use `type: nbd`, `format: raw`, and an absolute Unix socket path. Each socket serves one volume under the export name `rustnbd`. The guest bus is independent of the source type.
@@ -167,9 +182,9 @@ disks:
 
 The manifest references an existing socket. qtr does not start the worker or delete the volume on detach. Detach before changing between a local file or block device and NBD. To expand an NBD disk, disconnect its client, then [unexport, grow and re-export the volume](local-storage-bcachefs.md#online-volume-management). Other VMs can stay connected.
 
-### Planned Managed Storage Sources
+### Planned Zettide storage sources
 
-Current VM disks use a file, host block device, or local NBD socket. The planned Zettide
+Current VM disks use a file, host block device, local volume or NBD socket. The planned Zettide
 backend will instead let a disk reference a stable Zettide backend and Volume
 identity. qtr will resolve that identity through the managed publication and
 iSCSI lifecycle before generating libvirt XML; a transient `/dev/...` path will
@@ -182,7 +197,7 @@ and Zettide publication. Restart reconciliation will compare all four states:
 the VM definition, the Zettide publication, the iSCSI session/device, and the
 libvirt attachment.
 
-No managed-storage fields are accepted by the current schema. Continue using a
+For external storage, continue using a
 file, block, or NBD socket path and the manual external-storage workflow documented in
 [External Storage](external-storage.md).
 

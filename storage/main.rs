@@ -79,6 +79,11 @@ enum Action {
         source: String,
         name: String,
     },
+    /// Replace an unexported writable volume with a writable copy of a snapshot.
+    Rollback {
+        snapshot: String,
+        target: String,
+    },
     Delete {
         name: String,
     },
@@ -223,6 +228,43 @@ fn delete(fs: &Fs, name: &str, dir: SubvolInum) -> Result<()> {
     Ok(())
 }
 
+fn rollback(fs: &Fs, snapshot: SubvolInum, target: SubvolInum, key: &str) -> Result<()> {
+    let name = OsStr::new(key);
+    // Publish the replacement in the same transaction that removes the old
+    // directory entry. A failed clone must leave the target reachable.
+    fs.trans_commit_do(None, CommitFlags::empty(), |t| {
+        let mut parent = Default::default();
+        namei::unlink_trans(
+            t,
+            ROOT,
+            &mut parent,
+            target,
+            &mut Default::default(),
+            name,
+            true,
+        )?;
+        let mut inode = Default::default();
+        inode::init_early(fs, &mut inode);
+        namei::create_trans(
+            t,
+            ROOT,
+            &mut parent,
+            &mut inode,
+            &mut Subvolume::default(),
+            Some(name),
+            0,
+            0,
+            umode_t(0o040700),
+            dev_t::NONE,
+            None,
+            None,
+            snapshot,
+            namei::CreateFlags::SUBVOL | namei::CreateFlags::SNAPSHOT,
+        )
+    })?;
+    Ok(())
+}
+
 #[derive(Default)]
 struct Listing {
     pos: u64,
@@ -246,6 +288,14 @@ impl dirent::DirEmit for Listing {
     }
 }
 
+fn readonly(fs: &Fs, id: SubvolInum) -> Result<bool> {
+    match subvolume::is_ro(fs, id.subvol) {
+        Ok(()) => Ok(false),
+        Err(e) if e.matches(Errno::EROFS) => Ok(true),
+        Err(e) => Err(e.into()),
+    }
+}
+
 fn list(fs: &Fs) -> Result<Inventory> {
     let mut listing = Listing::default();
     let mut hash = str_hash::hash_info_init(fs, &inode::find_by_inum(fs, ROOT)?)?;
@@ -253,15 +303,10 @@ fn list(fs: &Fs) -> Result<Inventory> {
     let mut volumes = Vec::new();
     for name in listing.names {
         let (_, data) = find(fs, &name)?;
-        let readonly = match subvolume::is_ro(fs, data.subvol) {
-            Ok(()) => false,
-            Err(e) if e.matches(Errno::EROFS) => true,
-            Err(e) => return Err(e.into()),
-        };
         volumes.push(qtr_control::Volume {
             name,
             size_bytes: inode::find_by_inum(fs, data)?.bi_size,
-            readonly,
+            readonly: readonly(fs, data)?,
             subvol: data.subvol,
             exported: false,
         });
@@ -362,6 +407,9 @@ fn start_export<'s, 'env: 's>(
 
 fn status(error: anyhow::Error) -> Status {
     use bcachefs_kernel::errcode::BchError;
+    if let Some(status) = error.downcast_ref::<Status>() {
+        return status.clone();
+    }
     let message = format!("{error:#}");
     if let Some(e) = error.downcast_ref::<BchError>() {
         if e.matches(Errno::ENOENT) {
@@ -443,6 +491,14 @@ fn serve(fs: &Fs, dir: &Path, names: &[String]) -> Result<()> {
                     fs.journal_flush().map_err(|e| status(e.into()))?;
                     mutate(fs, op).map_err(status)?;
                 }
+                Rollback(CopyVolume { source, name }) => {
+                    validate(source)?;
+                    validate(name)?;
+                    if exports.contains_key(name) {
+                        return Err(Status::failed_precondition("unexport the volume first"));
+                    }
+                    mutate(fs, op).map_err(status)?;
+                }
                 Create(Resize { name, .. })
                 | Grow(Resize { name, .. })
                 | Delete(VolumeName { name }) => {
@@ -518,6 +574,17 @@ fn mutate(fs: &Fs, action: Operation) -> Result<()> {
                 matches!(action, Operation::Snapshot(_)),
             )?;
         }
+        Operation::Rollback(CopyVolume { source, name }) => {
+            let (snapshot, _) = find(fs, &source)?;
+            let (target, _) = find(fs, &name)?;
+            if !readonly(fs, snapshot)? || readonly(fs, target)? {
+                return Err(Status::failed_precondition(
+                    "rollback requires a read-only snapshot and a writable target",
+                )
+                .into());
+            }
+            rollback(fs, snapshot, target, &key(&name)?)?;
+        }
         Operation::Delete(VolumeName { name }) => delete(fs, &name, find(fs, &name)?.0)?,
         _ => anyhow::bail!("expected a volume mutation"),
     }
@@ -533,6 +600,10 @@ fn operation(action: Action) -> Result<Operation> {
         Action::Delete { name } => Operation::Delete(VolumeName { name }),
         Action::Snapshot { source, name } => Operation::Snapshot(CopyVolume { source, name }),
         Action::Clone { source, name } => Operation::Clone(CopyVolume { source, name }),
+        Action::Rollback { snapshot, target } => Operation::Rollback(CopyVolume {
+            source: snapshot,
+            name: target,
+        }),
         Action::Export { name } => Operation::Export(VolumeName { name }),
         Action::Unexport { name } => Operation::Unexport(VolumeName { name }),
         _ => anyhow::bail!("init and serve require --pool"),

@@ -8,9 +8,56 @@ Whole disks → qtr storage worker (userspace bcachefs)
             → QEMU virtio-blk → guest /dev/vda
 ```
 
-Run one worker per pool, separate from `qtr web`. The worker owns the open filesystem and serves logical disk bytes. QEMU is the NBD client; there is no `/dev/nbdN`, kernel NBD driver, TCP listener, or host file path for each volume.
+qtr starts one worker per pool on demand. QEMU is the NBD client; there is no `/dev/nbdN`, kernel NBD driver, TCP listener, or host file path for each volume.
 
-## Build and run
+## Manage disks with qtr
+
+Build `qtr` and run `bash storage/build.sh` once. Install `qtr-storage` and
+its matching `bcachefs` together, or set `QTR_STORAGE_BIN` to the absolute
+path of `target/qtr-storage/qtr-storage`. Use the same local account and
+configuration for storage and VM operations. For system libvirt, set
+`QTR_STORAGE_GROUP` to the group used by QEMU (e.g. `libvirt-qemu`).
+
+```sh
+# Create a new disposable file pool. No host mount is needed.
+qtr storage pool create lab /var/lib/qtr/lab.img --size 32G
+qtr storage pool list
+qtr storage volume create lab/root --size 20G --from ./system.qcow2
+qtr storage volume list lab
+qtr storage snapshot create lab/root clean
+qtr storage snapshot list lab/root
+```
+
+Omit `--from` for a blank disk. For an existing bcachefs pool use
+`qtr storage pool register lab /dev/disk/by-id/...` instead of `create`.
+**`pool create NAME DEVICE` without `--size` formats a dedicated block device.**
+Pool registration does not adopt arbitrary low-level volumes.
+
+Use `volume: lab/root` and `bus: virtio` in the VM's `disks` list.
+See [VM configuration](vm-configuration.md#managed-local-disks).
+
+```sh
+qtr vm apply -f node.yaml --start
+# After the VM shuts down, with no saved memory state:
+qtr storage snapshot rollback lab/root clean
+qtr vm start node
+```
+
+Rollback discards changes since the snapshot, including capacity increases.
+An active NBD client blocks rollback. Live snapshots do not flush guest caches.
+`qtr storage pool stop lab` stops an idle worker without removing registration.
+Start guests through qtr rather than libvirt autostart after host reboot.
+
+Local registrations live under `/var/lib/qtr/pools` (`QTR_STORAGE_DIR`) and
+sockets under `/run/qtr` (`QTR_STORAGE_RUN_DIR`). Use absolute, trusted
+directories. These paths are separate from the iSCSI `--config` file.
+Names use 1–32 ASCII letters, digits, `_` or `-`; a volume and its snapshot
+share the worker's 63-byte key limit including the `s_LENGTH_` prefix and separator.
+
+After `cargo build` and `bash storage/build.sh`, run
+`bash examples/bcachefs-userspace/check-managed.sh` for a disposable CLI test.
+
+## Low-level worker interface
 
 From the repository root, build the worker and its matching formatter. See [build requirements](#reproduce-the-userspace-probe). Use a new disposable pool image for the first run:
 
@@ -65,7 +112,25 @@ ctl export child
 ctl delete scratch
 ```
 
-`unexport` rejects an active session. `grow` and `delete` reject exported volumes. Detach a volume from all VM definitions before deleting it; the worker has no libvirt ownership registry. Deleting a source or snapshot does not delete its clones.
+`unexport` rejects an active session. `grow`, `rollback` and `delete` reject exported targets. Detach a volume from all VM definitions before deleting it; the worker has no libvirt ownership registry. Deleting a source or snapshot does not delete its clones.
+
+### Roll back a disk
+
+`rollback SNAPSHOT TARGET` replaces the existing writable target with a writable
+clone of a read-only snapshot in the same pool. **This discards the target's
+current contents and restores the snapshot's capacity**, even if smaller.
+The snapshot remains reusable. Check both names: no ancestry check is made.
+Stop the guest and discard any saved VM memory before switching its disk.
+
+```sh
+ctl unexport child
+ctl rollback point child
+ctl export child
+```
+
+The replacement keeps the name and socket path but gets a new subvolume ID.
+Removal and creation share a single bcachefs transaction. With the worker
+stopped, use `"$storage" --pool "$pool" rollback point child` instead.
 
 The [Protobuf service](../storage/control/storage.proto) is available over local gRPC. For example, from the repository root:
 
@@ -88,7 +153,7 @@ Reviewed [bcachefs-tools 1.40.1](https://evilpiepirate.org/bcachefs-tools/), rel
 
 The [worker](../storage/main.rs) locks the pool device or image for each operation. A volume is a subvolume named `qtr-NAME` containing `volume.raw`. Use 1–63 ASCII letters, digits, hyphens, or underscores for names. Snapshot and clone use native bcachefs subvolumes. Snapshots are read-only; clone a snapshot to export it as a writable disk. Growth writes one zero block at the new end, leaving a sparse gap.
 
-Each volume has a separate socket, one registered storage thread, and one active NBD session at a time. Clients may disconnect and reconnect. The worker uses the fixed export name `rustnbd` advertised by the crate. The [VM parser](../src/vm.rs), [XML generator](../src/domain_xml.rs), and [reconciler](../src/vm_reconcile.rs) preserve the socket path and guest bus. There is no automatic worker orchestration or managed volume selection in the Web UI.
+Each volume has a separate socket, one registered storage thread, and one active NBD session at a time. Clients may disconnect and reconnect. The worker uses the fixed export name `rustnbd` advertised by the crate. The [VM parser](../src/vm.rs), [XML generator](../src/domain_xml.rs), and [reconciler](../src/vm_reconcile.rs) preserve the socket path and guest bus.
 
 Example [libvirt disk XML](https://libvirt.org/formatdomain.html#hard-drives-floppy-disks-cdroms), validated against the local domain schema:
 

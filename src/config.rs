@@ -18,7 +18,7 @@ pub enum Command {
     #[command(about = "Configure host prerequisites")]
     Host(HostArgs),
 
-    #[command(about = "Manage external storage backends")]
+    #[command(about = "Manage storage pools, volumes, snapshots and external backends")]
     Storage(StorageArgs),
 
     #[command(about = "Manage libvirt virtual networks")]
@@ -309,7 +309,7 @@ pub struct SetupLibvirtAccessArgs {
 
 #[derive(Debug, Args)]
 pub struct StorageArgs {
-    /// Storage state file.
+    /// State file for external storage backends.
     #[arg(long, default_value = ".qtr/storage.yaml")]
     pub config: PathBuf,
 
@@ -319,6 +319,18 @@ pub struct StorageArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum StorageCommand {
+    /// Manage storage pools.
+    #[command(subcommand)]
+    Pool(PoolCommand),
+
+    /// Manage volumes in a pool.
+    #[command(subcommand)]
+    Volume(VolumeCommand),
+
+    /// Manage volume snapshots.
+    #[command(subcommand)]
+    Snapshot(SnapshotCommand),
+
     #[command(about = "Print host storage prerequisites")]
     Status,
 
@@ -339,6 +351,79 @@ pub enum StorageCommand {
 
     #[command(about = "Disconnect a storage volume from the host")]
     Disconnect(StorageVolumeArgs),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum PoolCommand {
+    /// Initialize a pool on a device or file.
+    Create {
+        name: String,
+        device: PathBuf,
+        /// Create a new backing file of this size (M/G/T or MiB/GiB/TiB).
+        #[arg(long = "size", value_name = "SIZE", value_parser = parse_size_mib)]
+        size_mib: Option<u64>,
+    },
+    /// Register an existing pool.
+    Register { name: String, device: PathBuf },
+    /// List registered pools.
+    List,
+    /// Stop a pool worker.
+    Stop { name: String },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum VolumeCommand {
+    /// Create a volume in a pool.
+    Create {
+        #[arg(value_name = "POOL/VOLUME")]
+        volume: String,
+        /// Volume size (M/G/T or MiB/GiB/TiB).
+        #[arg(long = "size", value_name = "SIZE", value_parser = parse_size_mib)]
+        size_mib: u64,
+        /// Initialize the volume from a local raw or qcow2 image.
+        #[arg(long, value_name = "PATH")]
+        from: Option<PathBuf>,
+    },
+    /// List volumes in a pool.
+    List { pool: String },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SnapshotCommand {
+    /// Create a volume snapshot.
+    Create(SnapshotArgs),
+    /// List snapshots of a volume.
+    List {
+        #[arg(value_name = "POOL/VOLUME")]
+        volume: String,
+    },
+    /// Restore a volume to a snapshot.
+    Rollback(SnapshotArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct SnapshotArgs {
+    #[arg(value_name = "POOL/VOLUME")]
+    pub volume: String,
+    pub snapshot: String,
+}
+
+fn parse_size_mib(value: &str) -> Result<u64, &'static str> {
+    let unit = value.trim_start_matches(|c: char| c.is_ascii_digit());
+    let multiplier = match unit {
+        "M" | "MiB" => 1,
+        "G" | "GiB" => 1024,
+        "T" | "TiB" => 1024 * 1024,
+        _ => return Err("expected a positive integer followed by M, G, T, MiB, GiB or TiB"),
+    };
+    let amount = value[..value.len() - unit.len()]
+        .parse::<std::num::NonZeroU64>()
+        .map_err(|_| "expected a positive integer in range")?;
+    amount
+        .get()
+        .checked_mul(multiplier)
+        .filter(|&mib| mib <= (i64::MAX as u64 >> 20))
+        .ok_or("size exceeds storage capacity limit")
 }
 
 #[derive(Debug, Args)]
@@ -907,4 +992,99 @@ pub struct VmCpArgs {
 pub enum GraphicsMode {
     None,
     Vnc,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn storage(args: &str) -> Result<StorageCommand, clap::Error> {
+        let cli = Cli::try_parse_from(
+            ["qtr", "storage"]
+                .into_iter()
+                .chain(args.split_whitespace()),
+        )?;
+        let Command::Storage(args) = cli.command else {
+            unreachable!()
+        };
+        Ok(args.command)
+    }
+
+    #[test]
+    fn parses_pool_and_volume_sizes_in_mib() {
+        assert!(matches!(
+            storage("pool create lab disk.img --size 1G").unwrap(),
+            StorageCommand::Pool(PoolCommand::Create { name, device, size_mib: Some(1024) })
+                if name == "lab" && device == std::path::Path::new("disk.img")
+        ));
+        assert!(matches!(
+            storage("pool create lab /dev/sdb").unwrap(),
+            StorageCommand::Pool(PoolCommand::Create { size_mib: None, .. })
+        ));
+        for (size, expected) in [
+            ("1M", 1),
+            ("2MiB", 2),
+            ("20G", 20480),
+            ("3GiB", 3072),
+            ("1T", 1048576),
+            ("2TiB", 2097152),
+        ] {
+            assert!(matches!(
+                storage(&format!("volume create lab/db --size {size}")).unwrap(),
+                StorageCommand::Volume(VolumeCommand::Create { volume, size_mib, from: None })
+                    if volume == "lab/db" && size_mib == expected
+            ));
+        }
+    }
+
+    #[test]
+    fn parses_volume_image_and_requires_size() {
+        for image in ["boot.raw", "images/boot.qcow2"] {
+            let args = format!("volume create lab/os --from {image}");
+            assert!(storage(&args).is_err());
+            assert!(matches!(
+                storage(&format!("{args} --size 20G")).unwrap(),
+                StorageCommand::Volume(VolumeCommand::Create { size_mib: 20480, from: Some(path), .. })
+                    if path == std::path::Path::new(image)
+            ));
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_storage_sizes() {
+        assert!(storage("pool register lab disk.img --size 1G").is_err());
+        assert!(storage("volume create lab/db").is_err());
+        for size in [
+            "0M",
+            "-1G",
+            "1.5T",
+            "1",
+            "1GB",
+            "18446744073709551616M",
+            "17592186044416T",
+        ] {
+            assert!(
+                storage(&format!("volume create lab/db --size {size}")).is_err(),
+                "{size}"
+            );
+        }
+    }
+
+    #[test]
+    fn parses_managed_storage_alongside_iscsi() {
+        for args in [
+            "pool register lab disk.img",
+            "pool list",
+            "pool stop lab",
+            "volume list lab",
+            "snapshot create lab/db clean",
+            "snapshot list lab/db",
+            "snapshot rollback lab/db clean",
+            "add iscsi --name san --address 10.0.0.1",
+            "volumes san",
+        ] {
+            storage(args).unwrap();
+        }
+        assert!(storage("snapshot rollback lab/db").is_err());
+    }
 }
