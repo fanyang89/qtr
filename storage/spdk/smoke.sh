@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-out=$(realpath "${1:-target/qtr-spdk}")
+out=$(realpath "${1:-${CARGO_TARGET_DIR:-target}/qtr-spdk}")
 run=$(mktemp -d "$out/test.XXXXXXXX")
 cleanup() {
     if [[ -n ${pid:-} ]]; then

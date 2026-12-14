@@ -195,12 +195,18 @@ sudo apt install build-essential curl pkg-config meson ninja-build \
   autoconf automake libtool nasm python3 python3-pyelftools \
   python3-yaml python3-jinja2 python3-tabulate \
   libaio-dev libnuma-dev libssl-dev uuid-dev
-task build:spdk
+cargo build --locked --release --features spdk
 task test:spdk
 ```
 
-Set `JOBS` to limit parallel compilation. The smoke test starts a private
-vhost process without PCI or hugepages and exports a temporary RAM disk.
+`task build:spdk` runs the same Cargo command. The `spdk` feature lets
+`build.rs` build the standalone vhost target and RPC client alongside
+qtr. Without that feature, Cargo skips SPDK. Set `CARGO_BUILD_JOBS`
+or use Cargo's `-j` to limit parallel compilation. If `CARGO_TARGET_DIR`
+is set, replace `target` in the paths below with that directory.
+If you remove just the SPDK artifacts, run `cargo clean -p qtr` before
+rebuilding. The smoke test starts a private vhost process without PCI
+or hugepages and exports a temporary RAM disk.
 
 For a real VM, start `target/qtr-spdk/vhost -S /run/spdk` with the
 socket directory already created and the required device permissions.
