@@ -827,6 +827,7 @@ pub enum VmDiskType {
     File,
     Block,
     Nbd,
+    VhostUser,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, utoipa::ToSchema)]

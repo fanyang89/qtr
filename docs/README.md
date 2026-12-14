@@ -12,6 +12,7 @@
 - [Automated Fedora installation](fedora-installation.md): install Fedora Server from a local DVD ISO.
 - [External storage](external-storage.md): discover and connect iSCSI-backed volumes.
 - [Local storage](local-storage-bcachefs.md): manage experimental userspace bcachefs volumes and attach them over NBD.
+- [SPDK vhost-user-blk](vm-configuration.md#spdk-vhost-user-blk): attach an SPDK controller to a VM and review the [fio comparison](local-storage-performance.md).
 - [Deployment](deployment.md): package qtr as an RPM and deploy it with systemd or Ansible.
 - [GitHub Actions](github-actions.md): start an ephemeral qtr service on an Ubuntu CI runner.
 - [Server-managed runs](managed-runs.md): recover ephemeral resources by persistent run identity.

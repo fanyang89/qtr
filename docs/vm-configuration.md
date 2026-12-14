@@ -182,9 +182,43 @@ disks:
 
 The manifest references an existing socket. qtr does not start the worker or delete the volume on detach. Detach before changing between a local file or block device and NBD. To expand an NBD disk, disconnect its client, then [unexport, grow and re-export the volume](local-storage-bcachefs.md#online-volume-management). Other VMs can stay connected.
 
+### SPDK vhost-user-blk
+
+Start an SPDK vhost application before applying the VM. For example,
+with the vhost socket directory set to `/run/spdk` and the default RPC
+socket, expose an existing `Raid0` bdev from the SPDK checkout:
+
+```sh
+scripts/rpc.py vhost_create_blk_controller data.sock Raid0
+```
+
+```yaml
+disks:
+  - id: data
+    type: vhostuser
+    path: /run/spdk/data.sock
+    format: raw
+    bus: virtio-blk
+```
+
+Use the controller's absolute Unix socket path, not the SPDK RPC socket.
+Give QEMU write access to the socket and search access to its parent
+directories. Only connect trusted backends: they can access guest RAM.
+
+qtr adds shared hugepage-backed memfd RAM when the VM has no explicit
+memory backing. Reserve enough hugepages for guest RAM in addition to the
+SPDK allocation (e.g. 2,048 extra 2 MiB pages for a 4 GiB VM).
+If the domain already has `<memoryBacking>`, it must allow shared access
+and use hugepages. Detaching the disk preserves this setting.
+
+The controller owns disk I/O, caching, write protection and capacity.
+Keep it running until the VM stops. Omit `cache`, `io`, `discard`,
+`detectZeroes`, `ioTune`, `readonly` and `serial` from the disk entry.
+Detach before switching between vhost-user and another disk transport.
+
 ### Planned Zettide storage sources
 
-Current VM disks use a file, host block device, local volume or NBD socket. The planned Zettide
+Current VM disks use a file, host block device, local volume, NBD or vhost-user socket. The planned Zettide
 backend will instead let a disk reference a stable Zettide backend and Volume
 identity. qtr will resolve that identity through the managed publication and
 iSCSI lifecycle before generating libvirt XML; a transient `/dev/...` path will
@@ -197,8 +231,8 @@ and Zettide publication. Restart reconciliation will compare all four states:
 the VM definition, the Zettide publication, the iSCSI session/device, and the
 libvirt attachment.
 
-For external storage, continue using a
-file, block, or NBD socket path and the manual external-storage workflow documented in
+For external storage, continue using a file, block device, NBD or vhost-user
+socket path and the manual external-storage workflow documented in
 [External Storage](external-storage.md).
 
 ## CD-ROM Trays

@@ -3934,7 +3934,8 @@
         "enum": [
           "file",
           "block",
-          "nbd"
+          "nbd",
+          "vhostuser"
         ]
       },
       "VmGuestStatus": {

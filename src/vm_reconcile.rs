@@ -849,6 +849,7 @@ fn render_disk_child(
         "source" if desired.attribute("protocol") == Some("nbd") => {
             (&["protocol", "name"], &["host"])
         }
+        "source" if desired.attribute("type") == Some("unix") => (&["type", "path"], &[]),
         "source" => (&["file", "dev"], &[]),
         "target" => (&["dev", "bus"], &[]),
         _ => unreachable!("unexpected managed disk child"),

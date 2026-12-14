@@ -891,6 +891,7 @@ fn disk_launch_source(disk_type: VmDiskType) -> VmLaunchDiskSource {
         VmDiskType::File => VmLaunchDiskSource::File,
         VmDiskType::Block => VmLaunchDiskSource::Block,
         VmDiskType::Nbd => VmLaunchDiskSource::Nbd,
+        VmDiskType::VhostUser => VmLaunchDiskSource::VhostUser,
     }
 }
 
@@ -1117,6 +1118,9 @@ fn patch_domain_xml(
     let vcpus = effective_vcpus(manifest)?;
 
     patch_memory(xml, domain, memory, &mut replacements)?;
+    if present_disks(&manifest.disks).any(|disk| disk.disk_type == VmDiskType::VhostUser) {
+        patch_vhost_user_memory(xml, domain, &mut replacements)?;
+    }
     patch_io_threads(xml, domain, manifest.io_threads, &mut replacements)?;
     patch_vcpu_tune(xml, domain, &manifest.vcpu_tune, &mut replacements)?;
     patch_numa_tune(xml, domain, &manifest.numa_tune, &mut replacements)?;
@@ -1246,6 +1250,10 @@ fn patch_disks(
         let matched_index = find_domain_disk_match(&domain_disks, disk)?;
         if let Some(matched_index) = matched_index {
             let old = &domain_disks[matched_index].disk;
+            if (old.disk_type == VmDiskType::VhostUser) != (disk.disk_type == VmDiskType::VhostUser)
+            {
+                bail!("detach the old disk before changing to or from vhostuser");
+            }
             if (old.disk_type == VmDiskType::Nbd) != (disk.disk_type == VmDiskType::Nbd) {
                 bail!("detach the old disk before changing between NBD and local storage");
             }
@@ -1948,6 +1956,31 @@ fn patch_memory(
         });
     }
 
+    Ok(())
+}
+
+fn patch_vhost_user_memory(
+    xml: &str,
+    domain: Node<'_, '_>,
+    replacements: &mut Vec<XmlReplacement>,
+) -> Result<()> {
+    // Preserve operator-supplied backing, including per-NUMA-node page sizes.
+    if let Some(backing) = optional_child(domain, "memoryBacking") {
+        let access = optional_child(backing, "access").and_then(|n| n.attribute("mode"));
+        let source = optional_child(backing, "source").and_then(|n| n.attribute("type"));
+        if access != Some("shared")
+            || source == Some("anonymous")
+            || optional_child(backing, "hugepages").is_none()
+        {
+            bail!("vhostuser disks require shared hugepage memory backing");
+        }
+    } else {
+        let at = line_start(xml, required_child(domain, "vcpu")?.range().start);
+        replacements.push(XmlReplacement {
+            range: at..at,
+            value: domain_xml::VHOST_USER_MEMORY_XML.to_owned(),
+        });
+    }
     Ok(())
 }
 
@@ -2745,6 +2778,14 @@ fn disks_from_domain_xml(devices: Node<'_, '_>) -> Result<Vec<VmDisk>> {
                     }
                     host.attribute("socket").context("missing NBD socket")?
                 }
+                VmDiskType::VhostUser => {
+                    if source.attribute("type") != Some("unix") {
+                        bail!("expected a Unix vhostuser disk");
+                    }
+                    source
+                        .attribute("path")
+                        .context("missing vhostuser socket")?
+                }
             };
             let driver = optional_child(disk, "driver");
             let format = driver
@@ -2753,7 +2794,7 @@ fn disks_from_domain_xml(devices: Node<'_, '_>) -> Result<Vec<VmDisk>> {
                 .transpose()?
                 .unwrap_or(match disk_type {
                     VmDiskType::File => DiskFormat::Qcow2,
-                    VmDiskType::Block | VmDiskType::Nbd => DiskFormat::Raw,
+                    VmDiskType::Block | VmDiskType::Nbd | VmDiskType::VhostUser => DiskFormat::Raw,
                 });
             let target = optional_child(disk, "target")
                 .context("domain XML disk is missing target element")?;
@@ -2920,6 +2961,7 @@ fn parse_disk_type(value: &str) -> Result<VmDiskType> {
         "file" => Ok(VmDiskType::File),
         "block" => Ok(VmDiskType::Block),
         "network" => Ok(VmDiskType::Nbd),
+        "vhostuser" => Ok(VmDiskType::VhostUser),
         _ => bail!("unsupported disk type {value:?}"),
     }
 }
@@ -3514,6 +3556,32 @@ fn validate_manifest(manifest: &VmManifest) -> Result<()> {
                 }
                 if disk.format != DiskFormat::Raw {
                     bail!("block disk {} must use format raw", disk.path.display());
+                }
+            }
+            VmDiskType::VhostUser => {
+                std::os::unix::net::SocketAddr::from_pathname(&disk.path).with_context(|| {
+                    format!("invalid vhostuser socket path {}", disk.path.display())
+                })?;
+                if !disk.path.is_absolute() || !fs::metadata(&disk.path)?.file_type().is_socket() {
+                    bail!(
+                        "vhostuser disk {} must be an absolute Unix socket path",
+                        disk.path.display()
+                    );
+                }
+                if disk.format != DiskFormat::Raw || disk.bus != VmDiskBus::VirtioBlk {
+                    bail!("vhostuser disks require format raw and bus virtio-blk");
+                }
+                if disk.cache.is_some()
+                    || disk.io.is_some()
+                    || disk.discard.is_some()
+                    || disk.detect_zeroes.is_some()
+                    || disk.io_tune.as_ref().is_some()
+                    || disk.readonly == Some(true)
+                    || disk.serial.as_deref().is_some()
+                {
+                    bail!(
+                        "configure cache, IO, discard, throttling, readonly and serial on the vhostuser backend"
+                    );
                 }
             }
             VmDiskType::Nbd => {
@@ -5434,6 +5502,11 @@ pub fn resize_disk_by_name(
         .with_context(|| format!("failed to read domain {name} XML"))
         .map_err(VmApiError::Internal)?;
     let disk = find_disk_for_resize(&xml, disk_selector)?;
+    if disk.disk_type == VmDiskType::VhostUser {
+        return Err(VmApiError::Conflict(anyhow::anyhow!(
+            "resize the disk on the vhostuser backend"
+        )));
+    }
     if disk.disk_type == VmDiskType::Nbd {
         return Err(VmApiError::Conflict(anyhow::anyhow!(
             "stop the VM and grow the offline volume with qtr-storage"
@@ -8345,6 +8418,67 @@ disks:
             assert!(result.is_err());
             assert_eq!(detached, sockets[1..2]);
         }
+    }
+
+    #[test]
+    fn vhostuser_disk_round_trips_and_adds_shared_memory_once() {
+        let dir = TestDiskDir::new();
+        let path = dir.0.join("a&b.sock");
+        let _socket = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let manifest = parse_manifest_yaml(&format!(
+            "name: example\ndisks: [{{type: vhostuser, path: '{}', format: raw, bus: virtio}}]",
+            path.display()
+        ))
+        .unwrap();
+        validate_manifest(&manifest).unwrap();
+        let xml = build_manifest_domain_xml(&manifest, &[BootDevice::Hd]).unwrap();
+        assert!(xml.contains("<source type='unix' path="));
+        assert!(nbd_sockets(&xml).unwrap().is_empty());
+        let loaded = manifest_from_domain_xml(&xml).unwrap();
+        let disk = loaded.disks[0].as_present().unwrap();
+        assert_eq!(disk.disk_type, VmDiskType::VhostUser);
+        assert_eq!(disk.path, path);
+        let mut updated = manifest_from_domain_xml(test_domain_xml()).unwrap();
+        let mut extra = disk.clone();
+        extra.target = Some("vdb".into());
+        extra.id = Some("data".into());
+        updated.disks.push(VmDiskEntry::present(extra));
+        let added = patch_domain_xml(test_domain_xml(), &updated, &[BootDevice::Hd]).unwrap();
+        let reapplied = patch_domain_xml(&added, &updated, &[BootDevice::Hd]).unwrap();
+        for xml in [&xml, &added, &reapplied] {
+            assert_eq!(xml.matches("<memoryBacking>").count(), 1);
+            assert!(xml.contains("<hugepages/>"));
+            assert!(xml.contains("<access mode='shared'/>"));
+            assert_eq!(xml.matches("a&amp;b.sock").count(), 1);
+        }
+        let private = added.replace("mode='shared'", "mode='private'");
+        assert!(patch_domain_xml(&private, &updated, &[BootDevice::Hd]).is_err());
+        let mut moved = updated;
+        moved.disks[1].as_present_mut().unwrap().path = dir.0.join("new.sock");
+        let changed = patch_domain_xml(&added, &moved, &[BootDevice::Hd]).unwrap();
+        assert!(!changed.contains("a&amp;b.sock"));
+        assert_eq!(changed.matches("new.sock").count(), 1);
+        let disk = moved.disks[1].as_present_mut().unwrap();
+        disk.disk_type = VmDiskType::Nbd;
+        let error = patch_domain_xml(&changed, &moved, &[BootDevice::Hd]).unwrap_err();
+        assert!(error.to_string().contains("detach"));
+    }
+
+    #[test]
+    fn vhostuser_rejects_qemu_block_options_and_non_sockets() {
+        let dir = TestDiskDir::new();
+        let mut disk = test_file_disk("", Some("vda"), VmDiskBus::VirtioBlk);
+        disk.disk_type = VmDiskType::VhostUser;
+        disk.format = DiskFormat::Raw;
+        disk.path = dir.create_disk("regular");
+        assert!(validate_manifest(&test_manifest(vec![disk.clone()])).is_err());
+        disk.path = dir.0.join("disk.sock");
+        let _socket = std::os::unix::net::UnixListener::bind(&disk.path).unwrap();
+        disk.cache = Some(VmDiskCache::Writeback);
+        assert!(validate_manifest(&test_manifest(vec![disk.clone()])).is_err());
+        disk.cache = None;
+        disk.bus = VmDiskBus::VirtioScsi;
+        assert!(validate_manifest(&test_manifest(vec![disk])).is_err());
     }
 
     #[test]
