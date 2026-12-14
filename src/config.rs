@@ -355,16 +355,24 @@ pub enum StorageCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum PoolCommand {
-    /// Initialize a pool on a device or file.
+    /// Format dedicated devices or create new pool images.
     Create {
         name: String,
-        device: PathBuf,
-        /// Create a new backing file of this size (M/G/T or MiB/GiB/TiB).
+        #[arg(required = true, value_name = "DEVICE")]
+        devices: Vec<PathBuf>,
+        /// Data and metadata copies. Required for multiple members.
+        #[arg(long)]
+        replicas: Option<u32>,
+        /// Create each backing file at this size (M/G/T or MiB/GiB/TiB).
         #[arg(long = "size", value_name = "SIZE", value_parser = parse_size_mib)]
         size_mib: Option<u64>,
     },
     /// Register an existing pool.
-    Register { name: String, device: PathBuf },
+    Register {
+        name: String,
+        #[arg(required = true, value_name = "DEVICE")]
+        devices: Vec<PathBuf>,
+    },
     /// List registered pools.
     List,
     /// Stop a pool worker.
@@ -1014,8 +1022,8 @@ mod tests {
     fn parses_pool_and_volume_sizes_in_mib() {
         assert!(matches!(
             storage("pool create lab disk.img --size 1G").unwrap(),
-            StorageCommand::Pool(PoolCommand::Create { name, device, size_mib: Some(1024) })
-                if name == "lab" && device == std::path::Path::new("disk.img")
+            StorageCommand::Pool(PoolCommand::Create { name, devices, size_mib: Some(1024), .. })
+                if name == "lab" && devices == [std::path::Path::new("disk.img")]
         ));
         assert!(matches!(
             storage("pool create lab /dev/sdb").unwrap(),

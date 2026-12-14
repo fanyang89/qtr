@@ -10,9 +10,11 @@ export QTR_STORAGE_DIR="$work/state" QTR_STORAGE_RUN_DIR="$work/run"
 unset QTR_STORAGE_GROUP
 storage() { "$qtr" storage "$@"; }
 cleanup() {
-    if [[ -e $QTR_STORAGE_DIR/lab/pool.json ]]; then
-        storage pool stop lab || return 1
-    fi
+    for name in lab pair imported; do
+        if [[ -e $QTR_STORAGE_DIR/$name/pool.json ]]; then
+            storage pool stop "$name" || return 1
+        fi
+    done
     rm -rf -- "$work"
 }
 trap cleanup EXIT
@@ -35,3 +37,28 @@ if storage snapshot rollback lab/root missing; then
 fi
 storage pool stop lab
 "$(dirname "$QTR_STORAGE_BIN")/bcachefs" fsck -K -n -f "$work/pool"
+
+a="$work/a"
+b="$work/b"
+for args in "" "--replicas 0" "--replicas 3"; do
+    if storage pool create pair "$a" "$b" --size 1G $args; then
+        exit 1
+    fi
+    [[ ! -e $a && ! -e $b ]]
+done
+storage pool create pair "$a" "$b" --size 1G --replicas 2
+storage pool list | grep -F "$a,$b"
+storage volume create pair/root --size 8M --from "$work/source"
+if "$QTR_STORAGE_BIN" --pool "$b" list 2>"$work/lock-error"; then
+    exit 1
+fi
+grep -F 'pool in use' "$work/lock-error"
+storage pool stop pair
+"$(dirname "$QTR_STORAGE_BIN")/bcachefs" show-super "$a" >"$work/super"
+for field in data_replicas metadata_replicas; do
+    grep -E "^[[:space:]]*$field:[[:space:]]+2$" "$work/super"
+done
+storage pool register imported "$b" "$a"
+storage volume list imported | grep -Fx $'imported/root\t8388608\tfalse'
+storage pool stop imported
+"$(dirname "$QTR_STORAGE_BIN")/bcachefs" fsck -K -n -f "$a" "$b"

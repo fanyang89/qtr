@@ -29,10 +29,11 @@ pub fn run(args: StorageArgs) -> Result<()> {
         StorageCommand::Pool(command) => match command {
             PoolCommand::Create {
                 name,
-                device,
+                devices,
+                replicas,
                 size_mib,
-            } => worker::create(&name, &device, size_mib),
-            PoolCommand::Register { name, device } => worker::register(&name, &device),
+            } => worker::create(&name, &devices, size_mib, replicas),
+            PoolCommand::Register { name, devices } => worker::register(&name, &devices),
             PoolCommand::List => worker::list(),
             PoolCommand::Stop { name } => worker::stop(&name),
         },

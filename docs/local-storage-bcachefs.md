@@ -1,6 +1,6 @@
 # Userspace bcachefs for qtr
 
-**Experimental, single-host storage.** `qtr-storage` manages a single-device bcachefs pool in userspace. The qtr VM manifest accepts local NBD sockets. Neither a host bcachefs mount nor `bcachefs.ko` is required.
+**Experimental, single-host storage.** `qtr-storage` manages single- and multi-device bcachefs pools in userspace. The qtr VM manifest accepts local NBD sockets. Neither a host bcachefs mount nor `bcachefs.ko` is required.
 
 ```text
 Whole disks → qtr storage worker (userspace bcachefs)
@@ -56,6 +56,28 @@ share the worker's 63-byte key limit including the `s_LENGTH_` prefix and separa
 
 After `cargo build` and `bash storage/build.sh`, run
 `bash examples/bcachefs-userspace/check-managed.sh` for a disposable CLI test.
+
+## Multi-device pools
+
+For two dedicated Optane devices, use stable member paths. **This formats both devices.**
+
+```sh
+qtr storage pool create optane /dev/disk/by-id/nvme-A /dev/disk/by-id/nvme-B --replicas 2
+qtr storage volume create optane/root --size 100G
+```
+
+`--replicas` sets the bcachefs data and metadata copy counts together.
+It is required for multiple members; use `1` explicitly for no redundancy.
+For a disposable test, `--size` applies to **each** new sparse file:
+
+```sh
+qtr storage pool create pair ./a.img ./b.img --size 1G --replicas 2
+```
+
+To register an existing pool, supply all members to `pool register NAME DEVICE...`.
+The worker locks and opens all registered paths together. At the low level,
+repeat `--pool PATH` for each member before the subcommand. No degraded
+startup, live member replacement or rebuild management is provided by qtr.
 
 ## Low-level worker interface
 
