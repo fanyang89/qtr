@@ -5,6 +5,7 @@ edition = "2024"
 
 [features]
 spdk = []
+spdk-debug = ["spdk"]
 
 [dependencies]
 anyhow = "1.0"

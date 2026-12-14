@@ -1,10 +1,22 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-out=$(realpath -m "$1")
-mkdir -p "$out/cache"
-work=$(mktemp -d "$out/build.XXXXXXXX")
-trap 'rm -rf "$work"' EXIT
+root=$(realpath -m "$1")
+case "$2" in
+    release) out=$root; debug_flag=--disable-debug ;;
+    debug) out=$root/debug; debug_flag=--enable-debug ;;
+    *) echo "Unknown SPDK build mode: $2" >&2; exit 1 ;;
+esac
+mkdir -p "$root/cache" "$out"
+if [[ $2 == debug ]]; then
+    # Keep the paths recorded in DWARF available for source-level debugging.
+    work="$out/source"
+    rm -rf "$work"
+    mkdir "$work"
+else
+    work=$(mktemp -d "$out/build.XXXXXXXX")
+    trap 'rm -rf "$work"' EXIT
+fi
 
 fetch() {
     local url=$1 digest=$2 archive=$3
@@ -19,7 +31,7 @@ fetch() {
 
 extract() {
     local repo=$1 rev=$2 digest=$3 dest=$4
-    local archive="$out/cache/${repo##*/}-${digest:0:12}.tar.gz"
+    local archive="$root/cache/${repo##*/}-${digest:0:12}.tar.gz"
     fetch "https://codeload.github.com/$repo/tar.gz/$rev" "$digest" "$archive"
     mkdir -p "$dest"
     tar -xzf "$archive" --strip-components=1 -C "$dest"
@@ -38,14 +50,14 @@ extract intel/isa-l 7c3479e0a9dac17f448603ec1ad64c7c625f530c \
 if ! python3 -c 'import tabulate' 2>/dev/null; then
     wheel=tabulate-0.9.0-py3-none-any.whl
     fetch "https://files.pythonhosted.org/packages/40/44/4a5f08c96eb108af5cb50b41f76142f0afa346dfa99d5296fe7202a11854/$wheel" \
-        024ca478df22e9340661486f85298cff5f6dcdba14f3813e8830015b9ed1948f "$out/cache/$wheel"
-    export PYTHONPATH="$out/cache/$wheel${PYTHONPATH:+:$PYTHONPATH}"
+        024ca478df22e9340661486f85298cff5f6dcdba14f3813e8830015b9ed1948f "$root/cache/$wheel"
+    export PYTHONPATH="$root/cache/$wheel${PYTHONPATH:+:$PYTHONPATH}"
 fi
 
 cd "$work"
 # Keep upstream version probes from discovering qtr's parent checkout.
 export GIT_CEILING_DIRECTORIES="$out"
-./configure --with-vhost --without-nvme-cuse --without-fsdev \
+./configure "$debug_flag" --with-vhost --without-nvme-cuse --without-fsdev \
     --without-virtio --without-isal-crypto --disable-tests \
     --disable-unit-tests --disable-examples --disable-apps
 args=(-j"$JOBS" SPDK_GIT_COMMIT="${spdk_rev:0:12}")
