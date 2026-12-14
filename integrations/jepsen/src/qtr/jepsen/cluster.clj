@@ -195,6 +195,7 @@
          "  - sudo\n"
          "  - iproute2\n"
          "  - iptables\n"
+         "  - nftables\n"
          "  - curl\n"
          "  - ca-certificates\n"
          "  - rsync\n"
