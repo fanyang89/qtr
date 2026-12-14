@@ -7,7 +7,7 @@ use std::{
         net::UnixStream,
         process::CommandExt,
     },
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::{Command, Stdio},
     thread,
     time::{Duration, Instant},
@@ -23,8 +23,23 @@ use super::{check_name, pool_dir, socket_dir};
 
 #[derive(Deserialize, Serialize)]
 struct Pool {
-    device: PathBuf,
+    #[serde(alias = "device", deserialize_with = "members")]
+    devices: Vec<PathBuf>,
     uuid: Uuid,
+}
+
+fn members<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<PathBuf>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Members {
+        Legacy(PathBuf),
+        Many(Vec<PathBuf>),
+    }
+    match Members::deserialize(d)? {
+        Members::Legacy(path) => Ok(vec![path]),
+        Members::Many(paths) if paths.is_empty() => Err(serde::de::Error::custom("empty pool")),
+        Members::Many(paths) => Ok(paths),
+    }
 }
 
 fn binary() -> Result<PathBuf> {
@@ -46,12 +61,20 @@ fn binary() -> Result<PathBuf> {
     Ok("qtr-storage".into())
 }
 
-fn run(target: &str, path: &Path, args: &[&str]) -> Result<String> {
+fn pool_args(devices: &[PathBuf]) -> impl Iterator<Item = &std::ffi::OsStr> {
+    devices
+        .iter()
+        .flat_map(|path| [std::ffi::OsStr::new("--pool"), path.as_os_str()])
+}
+
+fn run(
+    target: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>,
+    args: &[&str],
+) -> Result<String> {
     let output = Command::new("timeout")
         .args(["-k", "5", "120"])
         .arg(binary()?)
-        .arg(target)
-        .arg(path)
+        .args(target)
         .args(args)
         .output()?;
     ensure!(
@@ -113,33 +136,43 @@ fn new_pool(name: &str) -> Result<File> {
     Ok(guard)
 }
 
-pub(super) fn create(name: &str, device: &Path, size_mib: Option<u64>) -> Result<()> {
+pub(super) fn create(
+    name: &str,
+    devices: &[PathBuf],
+    size_mib: Option<u64>,
+    replicas: Option<u32>,
+) -> Result<()> {
     let _lock = new_pool(name)?;
-    if let Some(size) = size_mib {
-        ensure!(!device.try_exists()?, "pool image already exists");
-        run("--pool", device, &["init", "--size-mib", &size.to_string()])?;
+    let size = size_mib.map(|n| n.to_string());
+    let replicas = replicas.map(|n| n.to_string());
+    let mut args = vec!["init"];
+    if let Some(size) = &size {
+        args.extend(["--size-mib", size]);
     } else {
-        ensure!(
-            device.metadata()?.file_type().is_block_device(),
-            "expected a block device"
-        );
-        run("--pool", device, &["init", "--device"])?;
+        args.push("--device");
     }
-    save(name, device)
+    if let Some(count) = &replicas {
+        args.extend(["--replicas", count]);
+    }
+    run(pool_args(devices), &args)?;
+    save(name, devices)
 }
 
-pub(super) fn register(name: &str, device: &Path) -> Result<()> {
+pub(super) fn register(name: &str, devices: &[PathBuf]) -> Result<()> {
     let _lock = new_pool(name)?;
-    save(name, device)
+    save(name, devices)
 }
 
-fn save(name: &str, device: &Path) -> Result<()> {
-    let device = std::path::absolute(device)?;
-    let uuid = pool_uuid(&run("--pool", &device, &["list"])?)?;
+fn save(name: &str, devices: &[PathBuf]) -> Result<()> {
+    let devices = devices
+        .iter()
+        .map(std::path::absolute)
+        .collect::<io::Result<Vec<_>>>()?;
+    let uuid = pool_uuid(&run(pool_args(&devices), &["list"])?)?;
     let dir = pool_dir(name);
     let tmp = dir.join("pool.tmp");
     let file = File::create(&tmp)?;
-    serde_json::to_writer(&file, &Pool { device, uuid })?;
+    serde_json::to_writer(&file, &Pool { devices, uuid })?;
     file.sync_all()?;
     fs::rename(tmp, dir.join("pool.json"))?;
     File::open(dir)?.sync_all()?;
@@ -170,7 +203,12 @@ pub(super) fn list() -> Result<()> {
     for name in names {
         let name = name.to_str().context("invalid pool name")?;
         let pool = load(name)?;
-        println!("{name}\t{}\t{}", pool.uuid, pool.device.display());
+        let paths = pool
+            .devices
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>();
+        println!("{name}\t{}\t{}", pool.uuid, paths.join(","));
     }
     Ok(())
 }
@@ -223,7 +261,13 @@ impl Worker {
     }
 
     pub(super) fn call(&self, args: &[&str]) -> Result<String> {
-        run("--control", &self.control(), args)
+        run(
+            [
+                std::ffi::OsStr::new("--control"),
+                self.control().as_os_str(),
+            ],
+            args,
+        )
     }
 
     fn start(&mut self, name: &str, pool: &Pool) -> Result<Pid> {
@@ -249,8 +293,7 @@ impl Worker {
         // even if the launching process dies before the control socket binds.
         let lease = File::open(self.dir.join("worker.lock"))?;
         let mut child = Command::new(binary()?)
-            .arg("--pool")
-            .arg(&pool.device)
+            .args(pool_args(&pool.devices))
             .args(["serve", "--dir"])
             .arg(&self.dir)
             .stdin(std::mem::replace(&mut self.lease, lease))

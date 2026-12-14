@@ -26,7 +26,7 @@ use std::{
     io::Write,
     os::fd::AsRawFd,
     os::unix::{
-        fs::{FileTypeExt, PermissionsExt},
+        fs::{FileTypeExt, MetadataExt, PermissionsExt},
         net::{UnixListener, UnixStream},
     },
     path::{Path, PathBuf},
@@ -39,9 +39,9 @@ use volume::Volume;
 #[command(about = "Userspace pool management and local NBD exports")]
 #[command(group(clap::ArgGroup::new("target").required(true).args(["pool", "control"])))]
 struct Cli {
-    /// Dedicated bcachefs device or pool image.
+    /// Repeat for every member of a bcachefs pool.
     #[arg(long)]
-    pool: Option<PathBuf>,
+    pool: Vec<PathBuf>,
     /// Send a gRPC request to a running worker's Unix socket.
     #[arg(long)]
     control: Option<PathBuf>,
@@ -57,6 +57,9 @@ enum Action {
         size_mib: Option<u64>,
         #[arg(long)]
         device: bool,
+        /// Data and metadata copies. Required for multiple members.
+        #[arg(long)]
+        replicas: Option<u32>,
     },
     List,
     Create {
@@ -111,22 +114,64 @@ fn bytes(mib: u64) -> Result<u64> {
     Ok(mib << 20)
 }
 
-fn init(path: &Path, size_mib: Option<u64>) -> Result<()> {
+fn init(paths: &[PathBuf], size_mib: Option<u64>, replicas: Option<u32>) -> Result<()> {
+    ensure!(
+        paths.len() == 1 || replicas.is_some(),
+        "multiple members require --replicas"
+    );
+    let replicas = replicas.unwrap_or(1);
+    ensure!(
+        (1..=bcachefs_kernel::format::REPLICAS_MAX).contains(&replicas)
+            && replicas as usize <= paths.len(),
+        "invalid replica count for {} members",
+        paths.len()
+    );
     let formatter = std::env::current_exe()?.with_file_name("bcachefs");
     ensure!(formatter.is_file(), "missing sibling bcachefs formatter");
     if let Some(size) = size_mib {
         let len = bytes(size)?;
-        File::create_new(path)?.set_len(len)?;
+        let mut targets = BTreeSet::new();
+        for path in paths {
+            let parent = std::path::absolute(path)?
+                .parent()
+                .context("invalid image path")?
+                .canonicalize()?;
+            ensure!(
+                !path.try_exists()?
+                    && targets.insert(parent.join(path.file_name().context("invalid image path")?)),
+                "duplicate or existing pool image: {}",
+                path.display()
+            );
+        }
+        for path in paths {
+            File::create_new(path)?.set_len(len)?;
+        }
     } else {
-        ensure!(
-            path.metadata()?.file_type().is_block_device(),
-            "expected a block device"
-        );
+        let mut devices = BTreeSet::new();
+        for path in paths {
+            let meta = path.metadata()?;
+            ensure!(
+                meta.file_type().is_block_device(),
+                "expected a block device: {}",
+                path.display()
+            );
+            ensure!(
+                devices.insert(meta.rdev()),
+                "duplicate device: {}",
+                path.display()
+            );
+        }
     }
     // Never force an overwrite. Only the explicit init operation runs mkfs.
     let status = Command::new(formatter)
         .args(["format", "--block_size=4k"])
-        .arg(path.canonicalize()?)
+        .arg(format!("--replicas={replicas}"))
+        .args(
+            paths
+                .iter()
+                .map(fs::canonicalize)
+                .collect::<std::io::Result<Vec<_>>>()?,
+        )
         .stdin(std::process::Stdio::null())
         .status()?;
     ensure!(status.success(), "bcachefs format failed: {status}");
@@ -630,7 +675,7 @@ fn main() -> Result<()> {
         }
         return Ok(());
     }
-    let pool = args.pool.context("missing pool")?;
+    let pool = args.pool;
     ensure!(
         !matches!(
             args.command,
@@ -638,20 +683,34 @@ fn main() -> Result<()> {
         ),
         "export and unexport require --control"
     );
-    if let Action::Init { size_mib, .. } = args.command {
-        return init(&pool, size_mib);
+    if let Action::Init {
+        size_mib, replicas, ..
+    } = args.command
+    {
+        return init(&pool, size_mib, replicas);
     }
-    let lock = File::options().read(true).write(true).open(&pool)?;
-    ensure!(
-        lock.metadata()?.is_file() || lock.metadata()?.file_type().is_block_device(),
-        "expected pool image or device"
-    );
-    lock.try_lock().context("pool in use")?;
-    // Open the inode we locked even if the original path is replaced.
-    let path = CString::new(format!("/proc/self/fd/{}", lock.as_raw_fd()))?;
+    let mut locks = Vec::new();
+    let mut paths = Vec::new();
+    for member in pool {
+        let lock = File::options()
+            .read(true)
+            .write(true)
+            .open(&member)
+            .with_context(|| format!("open {}", member.display()))?;
+        let meta = lock.metadata()?;
+        ensure!(
+            meta.is_file() || meta.file_type().is_block_device(),
+            "expected pool image or device"
+        );
+        lock.try_lock()
+            .with_context(|| format!("pool in use: {}", member.display()))?;
+        // Open the inode we locked even if the original path is replaced.
+        paths.push(CString::new(format!("/proc/self/fd/{}", lock.as_raw_fd()))?);
+        locks.push(lock);
+    }
     bcachefs_kernel::os::shrinker::linux_shrinkers_init();
     let fs = OpenFs::open(
-        [path.as_c_str()].into_iter(),
+        paths.iter().map(|path| path.as_c_str()),
         &mut OptsGiven::default(),
         None,
     )?;
