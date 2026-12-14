@@ -37,6 +37,11 @@ fn build_spdk() {
     let status = Command::new("bash")
         .arg("storage/spdk/build.sh")
         .arg(out)
+        .arg(if cfg!(feature = "spdk-debug") {
+            "debug"
+        } else {
+            "release"
+        })
         .env("JOBS", env::var_os("NUM_JOBS").unwrap())
         .status()
         .expect("failed to start the SPDK build");

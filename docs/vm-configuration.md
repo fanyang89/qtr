@@ -208,6 +208,19 @@ If you remove just the SPDK artifacts, run `cargo clean -p qtr` before
 rebuilding. The smoke test starts a private vhost process without PCI
 or hugepages and exports a temporary RAM disk.
 
+Cargo's profile controls qtr independently of SPDK. `cargo build --features spdk`
+builds debug qtr with release SPDK. To debug SPDK itself, use `spdk-debug`,
+which includes `spdk` and passes `--enable-debug` even with `--release`:
+
+```sh
+cargo build --features spdk-debug
+bash storage/spdk/smoke.sh target/qtr-spdk/debug
+```
+
+The debug vhost and RPC client live under `target/qtr-spdk/debug/`.
+The generated `debug/source/` tree is kept for GDB and replaced on rebuild.
+Both modes share the archive cache. `task test:spdk` tests the release target.
+
 For a real VM, start `target/qtr-spdk/vhost -S /run/spdk` with the
 socket directory already created and the required device permissions.
 In another terminal, expose an existing `Raid0` bdev through the default
