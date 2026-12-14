@@ -1,7 +1,7 @@
 # qtr Jepsen Adapter
 
 This library provisions ephemeral Jepsen database nodes through one qtr REST
-endpoint and provides an optional hypervisor lifecycle nemesis. It does not
+endpoint and provides a nemesis for VM lifecycle and guest network faults. It does not
 replace Jepsen's database, client, workload, checker, operating-system, or
 network nemesis implementations.
 
@@ -107,7 +107,7 @@ that policy in qtr.
 
 ## Hypervisor nemesis
 
-The adapter accepts only explicit `:reset`, `:reboot`, `:suspend`, and `:resume`
+The adapter accepts explicit `:reset`, `:reboot`, `:suspend`, and `:resume`
 operations. `:value` must be one logical node name, one discovered address, or
 a collection of either. It never chooses a random target. Suspended VMs are
 best-effort resumed during nemesis teardown.
@@ -115,13 +115,41 @@ best-effort resumed during nemesis teardown.
 These are out-of-band hypervisor faults. Continue to use Jepsen's normal SSH
 control path and in-guest nemeses for:
 
-- `iptables` network partitions;
 - `tc` delay, loss, and packet shaping;
 - process kill/pause faults;
 - clock skew and file faults.
 
-The adapter deliberately does not implement network partitions because qtr's
-current persistent NIC configuration is not a directional partition matrix.
+## Directed guest partitions
+
+Use the same `qtr/qtr-nemesis` in a Jepsen test with `qtr/test-options`.
+For example, after identifying `n1` as the Raft leader, isolate it from both
+followers for five seconds, leaving the follower-to-follower link intact:
+
+```clojure
+(gen/phases
+  {:type :info :f :partition
+   :value {:from "n1" :to ["n2" "n3"] :direction :both}}
+  (gen/sleep 5)
+  {:type :info :f :heal})
+```
+
+Each side accepts one logical name or discovered IPv4 address, or a nonempty
+collection. The groups must be disjoint. `:one-way` drops outgoing packets
+from every `:from` node to every `:to` node; `:both` also drops the reverse
+edges. `:qtr/edges` reports installed directions as logical name pairs.
+Test one-way delivery with datagrams: TCP and ping need return traffic.
+
+This is an in-guest fault, using Jepsen SSH sessions and `sudo -n nft`
+(included in `debian-cloud-config`). It covers the discovered IPv4 addresses
+only. TCP source or destination port 22 is exempt for SSH. Other traffic
+between selected peers, including client traffic, is affected.
+
+One partition can be active per nemesis. Installation is atomic per guest,
+not across guests. On error, check `:qtr/error`; the adapter attempts rollback
+including guests with lost replies. `:heal` is idempotent and removes only
+this partition's private nftables tables. Teardown retries outstanding cleanup;
+check `qtr/teardown-diagnostics`. A guest reboot loses its rules. If the
+controller dies, clean up the disposable run as described below.
 
 ## Cleanup and current scope
 

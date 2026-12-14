@@ -77,6 +77,7 @@
     (is (str/starts-with? config "#cloud-config\n"))
     (is (str/includes? config "qemu-guest-agent"))
     (is (str/includes? config "iptables"))
+    (is (str/includes? config "nftables"))
     (is (str/includes? config key))
     (is (str/includes? config "ssh_pwauth: false"))
     (is (not (re-find #"(?i)password:" config))))

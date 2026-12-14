@@ -1,10 +1,11 @@
 (ns qtr.jepsen.nemesis
-  "Jepsen nemesis for explicit qtr hypervisor lifecycle faults."
+  "Jepsen nemesis for explicit qtr lifecycle and guest network faults."
   (:require [jepsen.nemesis :as nemesis]
             [qtr.jepsen.api :as api]
-            [qtr.jepsen.cluster :as cluster]))
+            [qtr.jepsen.cluster :as cluster]
+            [qtr.jepsen.partition :as partition]))
 
-(def ^:private supported-actions #{:reset :reboot :suspend :resume})
+(def ^:private supported-actions #{:reset :reboot :suspend :resume :partition :heal})
 (def ^:private max-diagnostic-chars 512)
 
 (defn- bounded [value]
@@ -25,8 +26,8 @@
   (let [nodes (cluster/node-map qtr-cluster)
         by-address (into {} (map (juxt :address identity) (vals nodes)))
         requested (requested-targets value)]
-    (when (empty? requested)
-      (throw (ex-info "qtr nemesis target collection must not be empty"
+    (when-not (and (seq requested) (every? #(or (string? %) (keyword? %)) requested))
+      (throw (ex-info "qtr nemesis requires nonempty targets containing only node names or addresses"
                       {:type ::invalid-target})))
     (loop [remaining requested
            seen #{}
@@ -44,19 +45,21 @@
                    (conj resolved node))))
         resolved))))
 
-(defrecord QtrNemesis [qtr-cluster suspended teardown-errors]
+(defrecord QtrNemesis [qtr-cluster suspended pending teardown-errors]
   nemesis/Nemesis
   (setup! [this _test]
     this)
 
-  (invoke! [_ _test operation]
+  (invoke! [_ test operation]
     (try
       (let [action (:f operation)]
         (when-not (contains? supported-actions action)
           (throw (ex-info (str "unsupported qtr nemesis action " action)
                           {:type ::unsupported-action})))
-        (let [targets (resolve-targets qtr-cluster (:value operation))]
-          (loop [remaining targets
+        (if (#{:partition :heal} action)
+          (partition/invoke! test pending #(resolve-targets qtr-cluster %)
+                             (assoc operation :type :info))
+          (loop [remaining (resolve-targets qtr-cluster (:value operation))
                  completed []]
             (if-let [{:keys [vm-id logical-node] :as target} (first remaining)]
               (do
@@ -89,7 +92,7 @@
                :type :info
                :qtr/error (bounded (.getMessage throwable))))))
 
-  (teardown! [_ _test]
+  (teardown! [_ test]
     (reset! teardown-errors [])
     (doseq [vm-id (sort @suspended)]
       (try
@@ -98,15 +101,18 @@
         (catch Throwable throwable
           (swap! teardown-errors conj
                  {:vm-id vm-id :message (bounded (.getMessage throwable))}))))
+    (locking pending
+      (doseq [error (partition/heal! test pending)]
+        (swap! teardown-errors conj (update error :message bounded))))
     nil))
 
 (defn qtr-nemesis
-  "Creates a nemesis for explicit :reset, :reboot, :suspend and :resume ops.
+  "Creates a nemesis for :reset, :reboot, :suspend, :resume, :partition and :heal.
 
-  Operation :value must name logical nodes or discovered addresses. This
-  adapter intentionally makes no random target selection."
+  Lifecycle targets and partition groups use logical names or discovered
+  addresses. :heal removes the active partition and takes no targets."
   [qtr-cluster]
-  (->QtrNemesis qtr-cluster (atom #{}) (atom [])))
+  (->QtrNemesis qtr-cluster (atom #{}) (atom {}) (atom [])))
 
 (defn teardown-diagnostics
   "Returns bounded diagnostics from the last best-effort nemesis teardown."
