@@ -1,3 +1,6 @@
+mod managed;
+mod worker;
+
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -7,9 +10,12 @@ use anyhow::{Context, Result, bail};
 use duct::cmd;
 use serde::{Deserialize, Serialize};
 
+pub(crate) use managed::{attach, detach, volume_name, volume_path};
+use managed::{check_name, pool_dir, socket_dir};
+
 use crate::config::{
-    StorageAddCommand, StorageAddIscsiArgs, StorageArgs, StorageBackendArgs, StorageCommand,
-    StorageVolumeArgs,
+    PoolCommand, SnapshotCommand, StorageAddCommand, StorageAddIscsiArgs, StorageArgs,
+    StorageBackendArgs, StorageCommand, StorageVolumeArgs, VolumeCommand,
 };
 
 const ISCSIADM: &str = "iscsiadm";
@@ -20,6 +26,29 @@ pub fn run(args: StorageArgs) -> Result<()> {
     let config = args.config;
 
     match args.command {
+        StorageCommand::Pool(command) => match command {
+            PoolCommand::Create {
+                name,
+                device,
+                size_mib,
+            } => worker::create(&name, &device, size_mib),
+            PoolCommand::Register { name, device } => worker::register(&name, &device),
+            PoolCommand::List => worker::list(),
+            PoolCommand::Stop { name } => worker::stop(&name),
+        },
+        StorageCommand::Volume(command) => match command {
+            VolumeCommand::Create {
+                volume,
+                size_mib,
+                from,
+            } => managed::create_volume(&volume, size_mib, from.as_deref()),
+            VolumeCommand::List { pool } => managed::list_volumes(&pool),
+        },
+        StorageCommand::Snapshot(command) => match command {
+            SnapshotCommand::Create(args) => managed::snapshot(&args.volume, &args.snapshot),
+            SnapshotCommand::List { volume } => managed::list_snapshots(&volume),
+            SnapshotCommand::Rollback(args) => managed::rollback(&args.volume, &args.snapshot),
+        },
         StorageCommand::Status => status(),
         StorageCommand::Add(args) => add(&config, args.command),
         StorageCommand::List => list(&config),

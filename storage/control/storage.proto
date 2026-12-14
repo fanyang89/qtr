@@ -7,6 +7,8 @@ service Storage {
   rpc Grow(Resize) returns (Empty);
   rpc Snapshot(CopyVolume) returns (Empty);
   rpc CloneVolume(CopyVolume) returns (Empty);
+  // Restore the existing writable volume `name` from the read-only snapshot `source`.
+  rpc Rollback(CopyVolume) returns (Empty);
   rpc Delete(VolumeName) returns (Empty);
   rpc Export(VolumeName) returns (Empty);
   rpc Unexport(VolumeName) returns (Empty);

@@ -3488,7 +3488,9 @@ fn validate_manifest(manifest: &VmManifest) -> Result<()> {
         if let Some(io_tune) = disk.io_tune.as_ref() {
             validate_disk_iotune(io_tune)?;
         }
-        if !disk.path.exists() {
+        let managed =
+            disk.disk_type == VmDiskType::Nbd && crate::storage::volume_name(&disk.path).is_some();
+        if !managed && !disk.path.exists() {
             bail!("disk {} does not exist", disk.path.display());
         }
         match disk.disk_type {
@@ -3515,7 +3517,9 @@ fn validate_manifest(manifest: &VmManifest) -> Result<()> {
                 }
             }
             VmDiskType::Nbd => {
-                if !disk.path.is_absolute() || !fs::metadata(&disk.path)?.file_type().is_socket() {
+                if !disk.path.is_absolute()
+                    || (!managed && !fs::metadata(&disk.path)?.file_type().is_socket())
+                {
                     bail!(
                         "NBD disk {} must be an absolute Unix socket path",
                         disk.path.display()
@@ -4772,32 +4776,48 @@ fn start(args: VmStartArgs) -> Result<()> {
 fn stop(args: VmStopArgs) -> Result<()> {
     let conn = connect(&args.connect_uri)?;
     let domain = lookup_domain(&conn, &args.name)?;
+    stop_domain(
+        &domain,
+        &args.name,
+        args.force,
+        args.wait,
+        args.shutdown_timeout_secs.map(Duration::from_secs),
+    )
+}
+
+fn stop_domain(
+    domain: &Domain,
+    name: &str,
+    force: bool,
+    wait: bool,
+    timeout: Option<Duration>,
+) -> Result<()> {
+    let sockets = domain_sockets(domain);
     if !domain
         .is_active()
-        .with_context(|| format!("failed to query domain {} state", args.name))?
+        .with_context(|| format!("failed to query domain {name} state"))?
     {
-        eprintln!("[qtr] VM already stopped: {}", args.name);
+        detach_volumes(&sockets);
+        eprintln!("[qtr] VM already stopped: {name}");
         return Ok(());
     }
 
-    if args.force {
+    if force {
         domain
             .destroy()
-            .with_context(|| format!("failed to destroy domain {}", args.name))?;
-        eprintln!("[qtr] force stopped VM: {}", args.name);
+            .with_context(|| format!("failed to destroy domain {name}"))?;
+        eprintln!("[qtr] force stopped VM: {name}");
     } else {
         domain
             .shutdown()
-            .with_context(|| format!("failed to request shutdown for domain {}", args.name))?;
-        eprintln!("[qtr] shutdown requested: {}", args.name);
+            .with_context(|| format!("failed to request shutdown for domain {name}"))?;
+        eprintln!("[qtr] shutdown requested: {name}");
     }
 
-    if args.wait {
-        wait_shutdown_domain(
-            &domain,
-            &args.name,
-            args.shutdown_timeout_secs.map(Duration::from_secs),
-        )?;
+    if wait {
+        wait_shutdown_and_detach(domain, name, timeout, &sockets)?;
+    } else if matches!(domain.is_active(), Ok(false)) {
+        detach_volumes(&sockets);
     }
 
     Ok(())
@@ -4910,10 +4930,9 @@ fn remove(args: VmRemoveArgs) -> Result<()> {
             );
         }
 
-        domain
-            .destroy()
-            .with_context(|| format!("failed to destroy domain {}", args.name))?;
-        eprintln!("[qtr] force stopped VM: {}", args.name);
+        stop_domain(&domain, &args.name, true, false, None)?;
+    } else {
+        detach_volumes(&domain_sockets(&domain));
     }
 
     undefine_domain(&domain, &args.name)
@@ -5552,11 +5571,15 @@ pub fn managed_save_by_name(connect_uri: &str, name: &str) -> VmApiResult<()> {
     let conn = connect(connect_uri).map_err(VmApiError::Internal)?;
     let domain = lookup_domain_api(&conn, name)?;
     ensure_active_domain(&domain, name, "save its state")?;
+    let sockets = domain_sockets(&domain);
     domain
         .managed_save(0)
         .with_context(|| format!("failed to save state for domain {name}"))
-        .map(|_| ())
-        .map_err(VmApiError::Internal)
+        .map_err(VmApiError::Internal)?;
+    if matches!(domain.is_active(), Ok(false)) {
+        detach_volumes(&sockets);
+    }
+    Ok(())
 }
 
 pub fn restore_managed_save_by_name(connect_uri: &str, name: &str) -> VmApiResult<()> {
@@ -5576,10 +5599,8 @@ pub fn restore_managed_save_by_name(connect_uri: &str, name: &str) -> VmApiResul
             "domain {name} has no managed save image"
         )));
     }
-    domain
-        .create()
+    create_with_volumes(&domain)
         .with_context(|| format!("failed to restore saved state for domain {name}"))
-        .map(|_| ())
         .map_err(VmApiError::Internal)
 }
 
@@ -5647,40 +5668,13 @@ pub fn start_by_name(connect_uri: &str, name: &str) -> VmApiResult<()> {
 pub fn shutdown_by_name(connect_uri: &str, name: &str, wait: bool) -> VmApiResult<()> {
     let conn = connect(connect_uri).map_err(VmApiError::Internal)?;
     let domain = lookup_domain_api(&conn, name)?;
-    if !domain
-        .is_active()
-        .with_context(|| format!("failed to query domain {name} state"))
-        .map_err(VmApiError::Internal)?
-    {
-        return Ok(());
-    }
-
-    domain
-        .shutdown()
-        .with_context(|| format!("failed to request shutdown for domain {name}"))
-        .map_err(VmApiError::Internal)?;
-    if wait {
-        wait_shutdown_domain(&domain, name, None).map_err(VmApiError::Internal)?;
-    }
-
-    Ok(())
+    stop_domain(&domain, name, false, wait, None).map_err(VmApiError::Internal)
 }
 
 pub fn destroy_by_name(connect_uri: &str, name: &str) -> VmApiResult<()> {
     let conn = connect(connect_uri).map_err(VmApiError::Internal)?;
     let domain = lookup_domain_api(&conn, name)?;
-    if !domain
-        .is_active()
-        .with_context(|| format!("failed to query domain {name} state"))
-        .map_err(VmApiError::Internal)?
-    {
-        return Ok(());
-    }
-
-    domain
-        .destroy()
-        .with_context(|| format!("failed to destroy domain {name}"))
-        .map_err(VmApiError::Internal)
+    stop_domain(&domain, name, true, false, None).map_err(VmApiError::Internal)
 }
 
 pub fn undefine_by_name(connect_uri: &str, name: &str) -> VmApiResult<()> {
@@ -5696,6 +5690,7 @@ pub fn undefine_by_name(connect_uri: &str, name: &str) -> VmApiResult<()> {
         )));
     }
 
+    detach_volumes(&domain_sockets(&domain));
     domain
         .undefine()
         .with_context(|| format!("failed to undefine domain {name}"))
@@ -6010,6 +6005,83 @@ fn ensure_domain_absent_api(conn: &Connect, name: &str) -> VmApiResult<()> {
     }
 }
 
+fn nbd_sockets(xml: &str) -> Result<Vec<PathBuf>> {
+    let doc = Document::parse(xml)?;
+    let mut sockets = BTreeSet::new();
+    if let Some(devices) = optional_child(doc.root_element(), "devices") {
+        for disk in devices.children().filter(|n| n.has_tag_name("disk")) {
+            let Some(source) = optional_child(disk, "source") else {
+                continue;
+            };
+            if source.attribute("protocol") != Some("nbd") {
+                continue;
+            }
+            for host in source.children().filter(|n| n.has_tag_name("host")) {
+                if host.attribute("transport") == Some("unix")
+                    && let Some(socket) = host.attribute("socket")
+                {
+                    sockets.insert(PathBuf::from(socket));
+                }
+            }
+        }
+    }
+    Ok(sockets.into_iter().collect())
+}
+
+// Capture live disks before shutdown: the next boot's definition may differ.
+fn domain_sockets(domain: &Domain) -> Vec<PathBuf> {
+    domain
+        .get_xml_desc(0)
+        .ok()
+        .and_then(|xml| nbd_sockets(&xml).ok())
+        .unwrap_or_default()
+}
+
+fn detach_volumes(sockets: &[PathBuf]) {
+    for path in sockets {
+        if crate::storage::volume_name(path).is_some()
+            && let Err(error) = crate::storage::detach(path)
+        {
+            eprintln!("[qtr] failed to detach {}: {error:#}", path.display());
+        }
+    }
+}
+
+fn create_with_volumes(domain: &Domain) -> Result<()> {
+    let xml = domain.get_xml_desc(sys::VIR_DOMAIN_XML_INACTIVE)?;
+    with_attached_volumes(
+        &nbd_sockets(&xml)?,
+        crate::storage::attach,
+        || {
+            domain.create()?;
+            Ok(())
+        },
+        detach_volumes,
+    )
+}
+
+fn with_attached_volumes(
+    sockets: &[PathBuf],
+    mut attach: impl FnMut(&Path) -> Result<bool>,
+    create: impl FnOnce() -> Result<()>,
+    rollback: impl FnOnce(&[PathBuf]),
+) -> Result<()> {
+    let mut attached = Vec::new();
+    let result = sockets
+        .iter()
+        .try_for_each(|path| -> Result<()> {
+            if attach(path)? {
+                attached.push(path.clone());
+            }
+            Ok(())
+        })
+        .and_then(|()| create());
+    if result.is_err() {
+        rollback(&attached);
+    }
+    result
+}
+
 fn start_domain(domain: &Domain, name: &str) -> Result<()> {
     if domain
         .is_active()
@@ -6019,9 +6091,7 @@ fn start_domain(domain: &Domain, name: &str) -> Result<()> {
         return Ok(());
     }
 
-    domain
-        .create()
-        .with_context(|| format!("failed to start domain {name}"))?;
+    create_with_volumes(domain).with_context(|| format!("failed to start domain {name}"))?;
     eprintln!("[qtr] started VM: {name}");
 
     Ok(())
@@ -6198,6 +6268,15 @@ fn format_endpoint(host: &str, port: &str) -> String {
 }
 
 fn wait_shutdown_domain(domain: &Domain, name: &str, timeout: Option<Duration>) -> Result<()> {
+    wait_shutdown_and_detach(domain, name, timeout, &domain_sockets(domain))
+}
+
+fn wait_shutdown_and_detach(
+    domain: &Domain,
+    name: &str,
+    timeout: Option<Duration>,
+    sockets: &[PathBuf],
+) -> Result<()> {
     wait_for_shutdown(
         || {
             domain
@@ -6206,7 +6285,9 @@ fn wait_shutdown_domain(domain: &Domain, name: &str, timeout: Option<Duration>) 
         },
         name,
         timeout,
-    )
+    )?;
+    detach_volumes(sockets);
+    Ok(())
 }
 
 fn wait_for_shutdown(
@@ -8204,6 +8285,69 @@ disks:
     }
 
     #[test]
+    fn volume_round_trips_through_domain_xml_without_a_socket() {
+        let manifest =
+            parse_manifest_yaml("name: example\ndisks: [{volume: optane0/root, bus: virtio}]")
+                .unwrap();
+        validate_manifest(&manifest).unwrap();
+        let disk = manifest.disks[0].as_present().unwrap();
+        assert_eq!(disk.disk_type, VmDiskType::Nbd);
+        assert_eq!(disk.format, DiskFormat::Raw);
+        assert_eq!(disk.bus, VmDiskBus::VirtioBlk);
+        let xml = build_manifest_domain_xml(&manifest, &[BootDevice::Hd]).unwrap();
+        assert_eq!(nbd_sockets(&xml).unwrap(), std::slice::from_ref(&disk.path));
+        let dumped = serialize_manifest_yaml(&manifest_from_domain_xml(&xml).unwrap()).unwrap();
+        let value: serde_yaml::Value = serde_yaml::from_str(&dumped).unwrap();
+        let source = &value["disks"][0];
+        assert_eq!(source["volume"], "optane0/root");
+        for key in ["path", "type", "format"] {
+            assert!(source.get(key).is_none());
+        }
+        let parsed: VmDisk = serde_yaml::from_value(source.clone()).unwrap();
+        assert_eq!(parsed.path, disk.path);
+    }
+
+    #[test]
+    fn volume_rejects_conflicting_disk_fields() {
+        for fields in [
+            "path: /tmp/disk",
+            "type: file",
+            "format: qcow2",
+            "id: root, state: absent",
+        ] {
+            let yaml = format!("{{volume: optane0/root, {fields}}}");
+            assert!(
+                serde_yaml::from_str::<VmDiskEntry>(&yaml).is_err(),
+                "{yaml}"
+            );
+        }
+    }
+
+    #[test]
+    fn failed_attach_or_start_rolls_back_only_new_exports() {
+        let sockets = ["existing", "new", "last"].map(PathBuf::from);
+        for fail_attach in [true, false] {
+            let mut detached = Vec::new();
+            let result = with_attached_volumes(
+                &sockets,
+                |path| {
+                    if fail_attach && path == sockets[2] {
+                        bail!("attach failed");
+                    }
+                    Ok(path == sockets[1])
+                },
+                || {
+                    assert!(!fail_attach);
+                    bail!("start failed")
+                },
+                |paths| detached.extend_from_slice(paths),
+            );
+            assert!(result.is_err());
+            assert_eq!(detached, sockets[1..2]);
+        }
+    }
+
+    #[test]
     fn nbd_disk_round_trips_and_replaces_only_its_socket() {
         let dir = TestDiskDir::new();
         let mut disk = test_file_disk("", Some("vda"), VmDiskBus::VirtioBlk);
@@ -8219,6 +8363,10 @@ disks:
         let doc = Document::parse(&xml).unwrap();
         let loaded = disks_from_domain_xml(doc.root_element()).unwrap();
         assert!(same_disk_identity(&loaded[0], &disk));
+        let value = serde_yaml::to_value(&loaded[0]).unwrap();
+        assert_eq!(value["type"], "nbd");
+        assert_eq!(value["path"], disk.path.to_str().unwrap());
+        assert!(value.get("volume").is_none());
         let wrong = xml.replace("protocol='nbd'", "protocol='iscsi'");
         assert!(disks_from_domain_xml(Document::parse(&wrong).unwrap().root_element()).is_err());
         disk.path = dir.0.join("new.sock");

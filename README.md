@@ -74,7 +74,7 @@ installing a new version.
 | [Guest kernel tests](docs/guest-kernel-bisect.md) | Test a Linux revision or bisect a guest regression under KVM |
 | [Automated Fedora installation](docs/fedora-installation.md) | Build a Fedora VM from a local DVD ISO |
 | [External storage](docs/external-storage.md) | Register, scan, and connect iSCSI-backed volumes |
-| [Local storage](docs/local-storage-bcachefs.md) | Build the experimental userspace bcachefs worker and attach local NBD volumes |
+| [Local storage](docs/local-storage-bcachefs.md) | Manage bcachefs pools, VM disks and snapshots with `qtr storage` |
 | [Deployment](docs/deployment.md) | Build and deploy the RPM with systemd and Ansible |
 | [GitHub Actions](docs/github-actions.md) | Start an ephemeral qtr service for VM-backed CI workloads |
 | [Jepsen smoke test](docs/jepsen-smoke.md) | Validate three real guests, hypervisor faults, and failure cleanup |
@@ -85,7 +85,7 @@ The frontend-specific development notes are in [`web/README.md`](web/README.md).
 
 ## Zettide Storage Direction
 
-The current storage commands discover iSCSI targets, log the host in or out,
+The external storage commands discover iSCSI targets, log the host in or out,
 and report the resulting Linux block devices. VM definitions still refer to a
 local file or block-device path, so this is a manual external-storage workflow,
 not a managed attachment lifecycle.

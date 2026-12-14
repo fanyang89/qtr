@@ -59,8 +59,8 @@ macro_rules! operations {
 
 operations! {
     create: Create(Resize), grow: Grow(Resize), snapshot: Snapshot(CopyVolume),
-    clone_volume: Clone(CopyVolume), delete: Delete(VolumeName),
-    export: Export(VolumeName), unexport: Unexport(VolumeName)
+    clone_volume: Clone(CopyVolume), rollback: Rollback(CopyVolume),
+    delete: Delete(VolumeName), export: Export(VolumeName), unexport: Unexport(VolumeName)
 }
 
 fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
