@@ -147,7 +147,14 @@ pub enum VmLaunchDiskSource {
     File,
     Block,
     Nbd,
+    VhostUser,
 }
+
+pub(crate) const VHOST_USER_MEMORY_XML: &str = "  <memoryBacking>
+    <hugepages/>
+    <source type='memfd'/>
+    <access mode='shared'/>
+  </memoryBacking>\n";
 
 pub const NBD_EXPORT: &str = "rustnbd";
 
@@ -199,6 +206,15 @@ pub fn build_vm_launch_domain_xml(spec: VmLaunchDomainSpec<'_>) -> String {
         .map(|device| format!("    <boot dev='{}'/>\n", device.as_xml()))
         .collect::<String>();
     let disks_xml = spec.disks.iter().map(build_disk_xml).collect::<String>();
+    let backing = if spec
+        .disks
+        .iter()
+        .any(|d| d.source == VmLaunchDiskSource::VhostUser)
+    {
+        VHOST_USER_MEMORY_XML
+    } else {
+        ""
+    };
     let io_threads_xml = spec
         .io_threads
         .map(build_domain_iothreads_xml)
@@ -226,7 +242,7 @@ pub fn build_vm_launch_domain_xml(spec: VmLaunchDomainSpec<'_>) -> String {
   <name>{name}</name>
   <memory unit='MiB'>{max_memory_mib}</memory>
   <currentMemory unit='MiB'>{memory_mib}</currentMemory>
-  <vcpu placement='static'>{vcpus}</vcpu>
+{backing}  <vcpu placement='static'>{vcpus}</vcpu>
 {io_threads_xml}{vcpu_tune_xml}{numa_tune_xml}  <os>
     <type arch='x86_64'{machine}>hvm</type>
 {boot_xml}  </os>
@@ -440,6 +456,9 @@ pub fn build_disk_xml(disk: &VmLaunchDiskSpec<'_>) -> String {
     let (disk_type, source) = match disk.source {
         VmLaunchDiskSource::File => ("file", format!("<source file='{path}'/>")),
         VmLaunchDiskSource::Block => ("block", format!("<source dev='{path}'/>")),
+        VmLaunchDiskSource::VhostUser => {
+            ("vhostuser", format!("<source type='unix' path='{path}'/>"))
+        }
         VmLaunchDiskSource::Nbd => (
             "network",
             format!(

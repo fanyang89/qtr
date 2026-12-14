@@ -48,7 +48,7 @@ const vmDiskIoSchema = z.object({
 })
 
 const vmDiskSchema = z.object({
-  type: z.enum(['file', 'block', 'nbd']).optional(),
+  type: z.enum(['file', 'block', 'nbd', 'vhostuser']).optional(),
   path: z.string(),
   format: z.enum(['raw', 'qcow2']),
   target: z.string().optional(),
