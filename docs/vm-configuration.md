@@ -184,12 +184,31 @@ The manifest references an existing socket. qtr does not start the worker or del
 
 ### SPDK vhost-user-blk
 
-Start an SPDK vhost application before applying the VM. For example,
-with the vhost socket directory set to `/run/spdk` and the default RPC
-socket, expose an existing `Raid0` bdev from the SPDK checkout:
+Build the optional release target on the Linux host that will run it.
+The build pins SPDK v26.09, DPDK and ISA-L, verifies the source archives
+with SHA-256 and caches them under `target/qtr-spdk/cache`. It uses the
+host CPU's instruction set. No separate SPDK checkout is required.
 
 ```sh
-scripts/rpc.py vhost_create_blk_controller data.sock Raid0
+# Debian/Ubuntu build dependencies
+sudo apt install build-essential curl pkg-config meson ninja-build \
+  autoconf automake libtool nasm python3 python3-pyelftools \
+  python3-yaml python3-jinja2 python3-tabulate \
+  libaio-dev libnuma-dev libssl-dev uuid-dev
+task build:spdk
+task test:spdk
+```
+
+Set `JOBS` to limit parallel compilation. The smoke test starts a private
+vhost process without PCI or hugepages and exports a temporary RAM disk.
+
+For a real VM, start `target/qtr-spdk/vhost -S /run/spdk` with the
+socket directory already created and the required device permissions.
+In another terminal, expose an existing `Raid0` bdev through the default
+RPC socket before applying the VM:
+
+```sh
+target/qtr-spdk/scripts/rpc.py vhost_create_blk_controller data.sock Raid0
 ```
 
 ```yaml

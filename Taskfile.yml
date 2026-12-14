@@ -103,6 +103,16 @@ tasks:
     cmds:
       - cargo build --release
 
+  build:spdk:
+    desc: Build the pinned SPDK vhost target and RPC client
+    cmds:
+      - bash storage/spdk/build.sh
+
+  test:spdk:
+    desc: Smoke-test the built vhost target with a memory-backed disk
+    cmds:
+      - bash storage/spdk/smoke.sh
+
   build:web:
     desc: Build the qtr Web UI
     cmds:
