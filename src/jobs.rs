@@ -1981,8 +1981,13 @@ printf CD001 | dd of="$output" bs=1 seek=32769 conv=notrunc 2>/dev/null
             &builder,
             r#"#!/bin/sh
 set -eu
-printf '%s' "$PWD" > "$(dirname "$0")/started"
-while :; do :; done
+printf 'partial' > seed.iso
+for entry in ../* ../.[!.]* ../..?*; do
+    test -e "$entry" || continue
+    test -d "$entry"
+done
+stat -c '%a' . > "${0%/*}/staging-mode"
+exec sleep 60
 "#,
         )
         .unwrap();
@@ -2364,40 +2369,18 @@ while :; do :; done
         let service = service(&directory);
         let builder_directory = directory.join("builder");
         let builder = blocking_iso_builder(&builder_directory);
-        let worker_service = service.clone();
-        let worker_builder = builder.clone();
-        let worker = thread::spawn(move || {
-            worker_service.create_cloud_init_seed_with_builder_timeout(
-                &cloud_init_request(),
-                &worker_builder,
-                Duration::from_millis(500),
-            )
-        });
-        let started = builder_directory.join("started");
-        for _ in 0..100 {
-            if started.exists() {
-                break;
-            }
-            thread::sleep(Duration::from_millis(10));
-        }
-        let source_directory = PathBuf::from(std::fs::read_to_string(&started).unwrap());
-        let mode = std::fs::metadata(&source_directory)
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777;
-        assert_eq!(mode, 0o700);
-        assert!(
-            std::fs::read_dir(directory.join("media/.uploads"))
-                .unwrap()
-                .all(|entry| entry.unwrap().file_type().unwrap().is_dir())
-        );
-
-        let error = match worker.join().unwrap() {
+        let error = match service.create_cloud_init_seed_with_builder_timeout(
+            &cloud_init_request(),
+            &builder,
+            Duration::from_millis(500),
+        ) {
             Ok(_) => panic!("blocking builder unexpectedly created an ISO"),
             Err(error) => error,
         };
-        assert!(error.to_string().contains("timed out"));
+        assert!(error.to_string().contains("timed out"), "{error:#}");
+        // The builder records permissions before timeout cleanup removes the directory.
+        let mode = std::fs::read_to_string(builder_directory.join("staging-mode")).unwrap();
+        assert_eq!(mode.trim(), "700");
         assert!(!directory.join("media/node-1-seed.iso").exists());
         assert!(
             std::fs::read_dir(directory.join("media/.uploads"))
