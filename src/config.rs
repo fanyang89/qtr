@@ -33,8 +33,34 @@ pub enum Command {
         command: KernelCommand,
     },
 
+    /// Manage bundled agent skills.
+    Skill {
+        #[command(subcommand)]
+        command: SkillCommand,
+    },
+
     #[command(about = "Serve the qtr Web UI and API")]
     Web(WebArgs),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SkillCommand {
+    /// Install qtr-lab for one or more agents, or all supported agents.
+    #[command(arg_required_else_help = true)]
+    Install {
+        /// Target agents (opencode, claude, codex, or all).
+        #[arg(required = true, value_enum)]
+        agents: Vec<SkillAgent>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum SkillAgent {
+    Opencode,
+    #[value(alias = "claude-code")]
+    Claude,
+    Codex,
+    All,
 }
 
 #[derive(Debug, Subcommand)]

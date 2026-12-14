@@ -40,6 +40,29 @@ cargo run -- --help
 cargo run -- vm --help
 ```
 
+## Agent skill
+
+Install the bundled `qtr-lab` skill to guide distributed systems experiments
+and flag missing qtr fault controls. Installation is offline and per user.
+
+```bash
+qtr skill install opencode
+qtr skill install claude codex
+qtr skill install all
+```
+
+Specify at least one target. `all` writes to all three locations, even if
+the agents are not installed. Each directory below receives `qtr-lab/SKILL.md`:
+
+| Target | Skills directory |
+| --- | --- |
+| `opencode` | `$XDG_CONFIG_HOME/opencode/skills` (default `~/.config/opencode/skills`) |
+| `claude` | `$CLAUDE_CONFIG_DIR/skills` (default `~/.claude/skills`) |
+| `codex` | `~/.agents/skills` (shared with other compatible agents) |
+
+Reinstalling identical content succeeds. Move a differing copy aside before
+installing a new version.
+
 ## Documentation
 
 | Guide | Description |

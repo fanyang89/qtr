@@ -20,6 +20,7 @@ WORKDIR /workspace
 
 COPY Cargo.toml Cargo.lock build.rs ./
 COPY src ./src
+COPY skills ./skills
 RUN cargo build --locked --release
 
 COPY e2e/libvirt/run.sh e2e/libvirt/vm.yaml /opt/qtr-e2e/
