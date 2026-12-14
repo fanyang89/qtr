@@ -10,6 +10,7 @@ pub mod kernel;
 mod libvirt;
 pub mod network;
 pub mod runs;
+pub mod skill;
 pub mod storage;
 pub mod vm;
 pub mod vm_model;
