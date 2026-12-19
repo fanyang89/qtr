@@ -72,8 +72,8 @@ networks remain independently managed.
 Each run response includes a `faults` array tracking host-side fault records
 (`id`, `kind`, `target`, `state`, `spec`, optional `error`, `createdAtMs`, and
 optional `healedAtMs`). Internal rollback handles are omitted from API
-responses. Only simulated `noop` recovery is implemented. There is no public
-fault injection endpoint. Network and block faults applied outside qtr must
+responses. See [host-side fault injection](fault-injection.md) for injecting,
+observing, and healing network faults. Network and block faults applied outside qtr must
 be reversed separately.
 
 The `qtr run` CLI wraps these endpoints using `--api-url` (`QTR_API_URL`) and

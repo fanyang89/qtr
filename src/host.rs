@@ -8,7 +8,7 @@ use anyhow::{Context, Result, bail};
 use duct::cmd;
 
 use crate::{
-    config::{FixVmPermsArgs, HostArgs, HostCommand, SetupLibvirtAccessArgs},
+    config::{FixVmPermsArgs, HostArgs, HostCommand, SetupFaultNetArgs, SetupLibvirtAccessArgs},
     vm::{VmDiskType, parse_manifest_yaml},
 };
 
@@ -18,7 +18,40 @@ pub fn run(args: HostArgs) -> Result<()> {
     match args.command {
         HostCommand::SetupLibvirtAccess(args) => setup_libvirt_access(args),
         HostCommand::FixVmPerms(args) => fix_vm_perms(args),
+        HostCommand::SetupFaultNet(args) => setup_fault_net(args),
     }
+}
+
+pub(crate) fn render_fault_net_drop_in() -> &'static str {
+    "[Service]\nAmbientCapabilities=CAP_NET_ADMIN\nCapabilityBoundingSet=CAP_NET_ADMIN\nRestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK\n"
+}
+
+fn setup_fault_net(args: SetupFaultNetArgs) -> Result<()> {
+    require_root(args.dry_run)?;
+    which::which("nft").context("nft binary not found; install the nftables package")?;
+    which::which("tc").context("tc binary not found; install the iproute package")?;
+    let content = render_fault_net_drop_in();
+    if args.dry_run {
+        println!("would write {}:", args.drop_in_path.display());
+        print!("{content}");
+        return Ok(());
+    }
+    if let Some(parent) = args.drop_in_path.parent() {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create directory {}", parent.display()))?;
+    }
+    fs::write(&args.drop_in_path, content)
+        .with_context(|| format!("failed to write {}", args.drop_in_path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&args.drop_in_path, fs::Permissions::from_mode(0o644))?;
+    }
+    eprintln!(
+        "[qtr] wrote {}; run: systemctl daemon-reload && systemctl restart qtr.service",
+        args.drop_in_path.display()
+    );
+    Ok(())
 }
 
 fn fix_vm_perms(args: FixVmPermsArgs) -> Result<()> {
@@ -569,5 +602,14 @@ mod tests {
         fs::remove_dir_all(&directory).unwrap();
         // Dry-run traversal must skip the reserved subtree too, without reading it.
         print_qemu_acl_tree("__qtr_invalid_user__", QemuDirAccess::ReadOnly, &pins).unwrap();
+    }
+
+    #[test]
+    fn renders_fault_net_systemd_drop_in() {
+        let drop_in = render_fault_net_drop_in();
+        assert!(drop_in.contains("[Service]"));
+        assert!(drop_in.contains("AmbientCapabilities=CAP_NET_ADMIN"));
+        assert!(drop_in.contains("CapabilityBoundingSet=CAP_NET_ADMIN"));
+        assert!(drop_in.contains("AF_NETLINK"));
     }
 }

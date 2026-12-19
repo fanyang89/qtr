@@ -30,6 +30,9 @@ pub enum Command {
     #[command(about = "Manage server-tracked experiment runs")]
     Run(RunArgs),
 
+    #[command(about = "Inject, observe, and heal host-side faults on managed runs")]
+    Fault(FaultArgs),
+
     /// Test or bisect a Linux guest kernel under virtme-ng.
     Kernel {
         #[command(subcommand)]
@@ -79,8 +82,134 @@ pub enum RunCommand {
     Show { id: String },
     /// Show the event timeline for one run
     Events { id: String },
-    /// Destroy owned resources after checking fault records (only noop supported)
+    /// Heal active faults and destroy all owned resources for a run
     Cleanup { id: String },
+}
+
+#[derive(Debug, Args)]
+pub struct FaultArgs {
+    #[arg(
+        long,
+        env = "QTR_API_URL",
+        default_value = "http://127.0.0.1:8080",
+        global = true
+    )]
+    pub api_url: String,
+
+    #[arg(long, env = "QTR_API_TOKEN", hide_env_values = true, global = true)]
+    pub token: Option<String>,
+
+    #[arg(long, env = "QTR_API_TOKEN_FILE", global = true)]
+    pub token_file: Option<PathBuf>,
+
+    #[arg(long, global = true)]
+    pub json: bool,
+
+    #[command(subcommand)]
+    pub command: FaultCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum FaultCommand {
+    /// List faults recorded for a run
+    List {
+        #[arg(long)]
+        run: String,
+    },
+    /// Observe whether a fault is active on the host and read its counters
+    Observe {
+        #[arg(long)]
+        run: String,
+        fault_id: String,
+    },
+    /// Heal a single fault
+    Heal {
+        #[arg(long)]
+        run: String,
+        fault_id: String,
+    },
+    /// Heal all unhealed faults in a run (reverse creation order)
+    HealAll {
+        #[arg(long)]
+        run: String,
+    },
+    /// Inject host-side network faults
+    Net {
+        #[command(subcommand)]
+        command: FaultNetCommand,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+pub enum FaultPartitionDirectionArg {
+    OneWay,
+    Both,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+pub enum FaultNetworkProtocolArg {
+    Tcp,
+    Udp,
+    Icmp,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum FaultNetCommand {
+    /// Disconnect a VM virtual NIC link via libvirt (zero extra privileges)
+    LinkDown {
+        #[arg(long)]
+        run: String,
+        #[arg(long)]
+        vm: String,
+        #[arg(long)]
+        interface: Option<String>,
+        #[arg(long)]
+        id: Option<String>,
+    },
+    /// Isolate traffic between disjoint VM groups on the same bridge using nftables
+    Partition {
+        #[arg(long)]
+        run: String,
+        #[arg(long, required = true)]
+        from: Vec<String>,
+        #[arg(long, required = true)]
+        to: Vec<String>,
+        #[arg(long, value_enum, default_value_t = FaultPartitionDirectionArg::Both)]
+        direction: FaultPartitionDirectionArg,
+        #[arg(long)]
+        interface: Option<String>,
+        #[arg(long, value_enum)]
+        protocol: Option<FaultNetworkProtocolArg>,
+        #[arg(long = "port")]
+        ports: Vec<u16>,
+        #[arg(long)]
+        id: Option<String>,
+    },
+    /// Apply tc netem shaping on a VM's host TAP device (host egress = guest inbound)
+    Netem {
+        #[arg(long)]
+        run: String,
+        #[arg(long)]
+        vm: String,
+        #[arg(long)]
+        interface: Option<String>,
+        #[arg(long)]
+        delay_ms: Option<u32>,
+        #[arg(long)]
+        jitter_ms: Option<u32>,
+        #[arg(long)]
+        loss_percent: Option<f64>,
+        #[arg(long)]
+        corrupt_percent: Option<f64>,
+        #[arg(long)]
+        duplicate_percent: Option<f64>,
+        #[arg(long)]
+        reorder_percent: Option<f64>,
+        #[arg(long)]
+        rate_kbit: Option<u64>,
+        #[arg(long)]
+        id: Option<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -299,6 +428,25 @@ pub enum HostCommand {
 
     #[command(about = "Grant QEMU filesystem access for a VM YAML definition")]
     FixVmPerms(FixVmPermsArgs),
+
+    #[command(
+        about = "Install a systemd drop-in granting CAP_NET_ADMIN for host-side network faults"
+    )]
+    SetupFaultNet(SetupFaultNetArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct SetupFaultNetArgs {
+    /// Systemd drop-in path to write.
+    #[arg(
+        long,
+        default_value = "/etc/systemd/system/qtr.service.d/fault-net.conf"
+    )]
+    pub drop_in_path: PathBuf,
+
+    /// Print actions without changing the host.
+    #[arg(long)]
+    pub dry_run: bool,
 }
 
 #[derive(Debug, Args)]

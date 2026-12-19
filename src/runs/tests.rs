@@ -215,13 +215,18 @@ fn faults_and_events_persist_in_order_and_hide_handles() {
     );
 
     let events = reopened.list_events("fault-run").unwrap().unwrap();
-    assert_eq!(events.len(), 3);
+    assert_eq!(events.len(), 5);
     assert_eq!(events[0].kind, "run_created");
     assert_eq!(events[1].kind, "fault_applying");
     assert_eq!(events[1].subject, first.id);
     assert_eq!(events[2].kind, "fault_applying");
     assert_eq!(events[2].subject, second.id);
+    assert_eq!(events[3].kind, "fault_active");
+    assert_eq!(events[3].subject, first.id);
+    assert_eq!(events[4].kind, "fault_apply_failed");
+    assert_eq!(events[4].subject, second.id);
     assert!(events[0].seq < events[1].seq && events[1].seq < events[2].seq);
+    assert!(events[2].seq < events[3].seq && events[3].seq < events[4].seq);
 
     drop(reopened);
     fs::remove_dir_all(directory).unwrap();
