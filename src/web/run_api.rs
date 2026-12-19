@@ -76,6 +76,20 @@ pub(super) async fn get_run(
     .await
 }
 
+#[utoipa::path(get, path = "/runs/{id}/events", tag = "runs", security(("bearerAuth" = [])),
+    params(("id" = String, Path)),
+    responses((status = OK, body = [runs::RunEvent]), (status = NOT_FOUND, body = ProblemDetails),
+        (status = UNAUTHORIZED, body = ProblemDetails), (status = INTERNAL_SERVER_ERROR, body = ProblemDetails)))]
+pub(super) async fn list_run_events(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> AppResult<Json<Vec<runs::RunEvent>>> {
+    locked(job_service(&state)?, move |jobs| {
+        Ok(Json(jobs.runs.list_events(&id)?.ok_or(AppError::NotFound)?))
+    })
+    .await
+}
+
 fn owned_domain(uri: &str, resource: &RunResource) -> AppResult<Option<Domain>> {
     let connection = Connect::open(Some(uri)).map_err(|e| AppError::Internal(e.into()))?;
     match Domain::lookup_by_name(&connection, &resource.id) {
@@ -153,6 +167,7 @@ pub(super) async fn create_resource(
             }
             RunCreateRequest::Vm { request } => {
                 runs::validate_run_id(&request.name).map_err(AppError::BadRequest)?;
+                request.network_interfaces().map_err(AppError::BadRequest)?;
                 ("vm", request.name.clone())
             }
         };
@@ -163,8 +178,10 @@ pub(super) async fn create_resource(
             .reserve(&id, kind, &resource_id, &intent)
             .map_err(conflict)?;
         if jobs.with_resource_lock(|| check_resource(&jobs, &uri, &resource))? {
-            jobs.runs.resource_state(&resource, "ready")?;
-            resource.state = "ready".to_string();
+            if resource.state != "ready" {
+                jobs.runs.resource_state(&resource, "ready")?;
+                resource.state = "ready".to_string();
+            }
             return Ok(Json(resource));
         }
         if resource.state != "creating" {
@@ -221,7 +238,7 @@ pub(super) async fn create_resource(
                     reject_active_install(&jobs, &request.name, &image_ids)?;
                     reject_writable_backing_images(&jobs, &image_ids)?;
                     let manifest = request.into_manifest(&jobs).map_err(AppError::BadRequest)?;
-                    network::ensure_active(&uri, manifest.network.as_deref().unwrap_or_default())
+                    ensure_manifest_networks_active(&uri, &manifest)
                         .map_err(AppError::BadRequest)?;
                     for attachment in vm::managed_image_attachments(&uri, jobs.image_root())? {
                         if image_ids.contains(&attachment.image_id) {
@@ -264,6 +281,24 @@ pub(super) async fn cleanup_run(
             return Ok(Json(run));
         }
         jobs.runs.run_state(&id, "cleaning")?;
+        // Heal active host-side faults in reverse creation order before tearing down resources.
+        for fault in jobs.runs.list_unhealed_faults(&id)? {
+            jobs.runs.set_fault_state(&fault.id, "healing", None)?;
+            match crate::fault::heal_fault(&fault) {
+                Ok(()) => {
+                    jobs.runs.set_fault_state(&fault.id, "healed", None)?;
+                }
+                Err(error) => {
+                    let message = error.to_string();
+                    jobs.runs
+                        .set_fault_state(&fault.id, "failed", Some(&message))?;
+                    return Err(AppError::Conflict(format!(
+                        "failed to heal fault {}: {message}",
+                        fault.id
+                    )));
+                }
+            }
+        }
         let mut resources = run
             .resources
             .into_iter()

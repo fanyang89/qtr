@@ -1356,6 +1356,74 @@
         ]
       }
     },
+    "/api/v1/runs/{id}/events": {
+      "get": {
+        "tags": [
+          "runs"
+        ],
+        "operationId": "list_run_events",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/RunEvent"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/api/v1/runs/{id}/resources": {
       "post": {
         "tags": [
@@ -2696,6 +2764,102 @@
         ]
       }
     },
+    "/api/v1/vms/{name}/serial-log": {
+      "get": {
+        "tags": [
+          "vms"
+        ],
+        "operationId": "get_vm_serial_log",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "VM name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "maxBytes",
+            "in": "query",
+            "description": "Maximum trailing bytes to return (default 262144, max 4194304).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VmSerialLogResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/api/v1/vms/{name}/shutdown": {
       "post": {
         "tags": [
@@ -3165,13 +3329,42 @@
         },
         "additionalProperties": false
       },
+      "CreateVmInterface": {
+        "type": "object",
+        "required": [
+          "id",
+          "networkId"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "mac": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mtu": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "networkId": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "CreateVmRequest": {
         "type": "object",
         "required": [
           "name",
           "resources",
           "disks",
-          "networkId",
           "console"
         ],
         "properties": {
@@ -3193,6 +3386,15 @@
               "$ref": "#/components/schemas/CreateVmDisk"
             }
           },
+          "interfaces": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/CreateVmInterface"
+            }
+          },
           "mediaId": {
             "type": [
               "string",
@@ -3203,7 +3405,10 @@
             "type": "string"
           },
           "networkId": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "resources": {
             "$ref": "#/components/schemas/CreateVmResources"
@@ -3642,9 +3847,16 @@
         "required": [
           "id",
           "state",
-          "resources"
+          "resources",
+          "faults"
         ],
         "properties": {
+          "faults": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RunFault"
+            }
+          },
           "id": {
             "type": "string"
           },
@@ -3720,6 +3932,76 @@
             }
           }
         ]
+      },
+      "RunEvent": {
+        "type": "object",
+        "required": [
+          "seq",
+          "timestampMs",
+          "kind",
+          "subject",
+          "detail"
+        ],
+        "properties": {
+          "detail": {},
+          "kind": {
+            "type": "string"
+          },
+          "seq": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "timestampMs": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "RunFault": {
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "target",
+          "state",
+          "spec",
+          "createdAtMs"
+        ],
+        "properties": {
+          "createdAtMs": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "healedAtMs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "spec": {},
+          "state": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          }
+        }
       },
       "RunResource": {
         "type": "object",
@@ -4210,6 +4492,35 @@
           }
         },
         "additionalProperties": false
+      },
+      "VmSerialLogResponse": {
+        "type": "object",
+        "required": [
+          "name",
+          "path",
+          "totalBytes",
+          "truncated",
+          "content"
+        ],
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "totalBytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        }
       },
       "VmSummary": {
         "type": "object",

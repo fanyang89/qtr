@@ -27,6 +27,9 @@ pub enum Command {
     #[command(about = "Manage regular QEMU virtual machines")]
     Vm(VmArgs),
 
+    #[command(about = "Manage server-tracked experiment runs")]
+    Run(RunArgs),
+
     /// Test or bisect a Linux guest kernel under virtme-ng.
     Kernel {
         #[command(subcommand)]
@@ -41,6 +44,43 @@ pub enum Command {
 
     #[command(about = "Serve the qtr Web UI and API")]
     Web(WebArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct RunArgs {
+    #[arg(
+        long,
+        env = "QTR_API_URL",
+        default_value = "http://127.0.0.1:8080",
+        global = true
+    )]
+    pub api_url: String,
+
+    #[arg(long, env = "QTR_API_TOKEN", hide_env_values = true, global = true)]
+    pub token: Option<String>,
+
+    #[arg(long, env = "QTR_API_TOKEN_FILE", global = true)]
+    pub token_file: Option<PathBuf>,
+
+    #[arg(long, global = true)]
+    pub json: bool,
+
+    #[command(subcommand)]
+    pub command: RunCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum RunCommand {
+    /// Create or fetch an active managed run
+    Create { id: String },
+    /// List managed runs
+    List,
+    /// Show details, resources, and faults for one run
+    Show { id: String },
+    /// Show the event timeline for one run
+    Events { id: String },
+    /// Destroy owned resources after checking fault records (only noop supported)
+    Cleanup { id: String },
 }
 
 #[derive(Debug, Subcommand)]

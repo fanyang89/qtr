@@ -99,3 +99,130 @@ fn rejects_unsafe_ids_and_public_state_directories() {
     assert!(RunStore::open(&directory).is_err());
     fs::remove_dir_all(directory).unwrap();
 }
+
+#[test]
+fn failed_event_rolls_back_state() {
+    let directory = directory();
+    let store = RunStore::open(&directory).unwrap();
+    store.create("existing").unwrap();
+    let resource = store.reserve("existing", "vm", "node", "{}").unwrap();
+    let fault = store
+        .reserve_fault("existing", None, "noop", "node", &json!({}), "ok")
+        .unwrap();
+    store.set_fault_state(&fault.id, "healing", None).unwrap();
+    store
+        .connect()
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER reject_event BEFORE INSERT ON run_events
+         BEGIN SELECT RAISE(ABORT, 'event write failed'); END;",
+        )
+        .unwrap();
+    assert!(store.create("new").is_err());
+    assert!(store.get("new").unwrap().is_none());
+    assert!(store.run_state("existing", "closed").is_err());
+    assert_eq!(store.get("existing").unwrap().unwrap().state, "active");
+    assert!(store.resource_state(&resource, "ready").is_err());
+    assert!(store.set_fault_state(&fault.id, "healed", None).is_err());
+    assert!(
+        store
+            .reserve_fault("existing", None, "noop", "node", &json!({}), "ok")
+            .is_err()
+    );
+    let run = store.get("existing").unwrap().unwrap();
+    assert_eq!(run.resources[0].state, "creating");
+    assert_eq!(run.faults.len(), 1);
+    assert_eq!(run.faults[0].state, "healing");
+    assert!(run.faults[0].healed_at_ms.is_none());
+    drop(store);
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn faults_and_events_persist_in_order_and_hide_handles() {
+    let directory = directory();
+    let store = RunStore::open(&directory).unwrap();
+    assert!(store.list_events("missing").unwrap().is_none());
+    store.create("fault-run").unwrap();
+    let first = store
+        .reserve_fault(
+            "fault-run",
+            Some("flt-1"),
+            "noop",
+            "vm-a",
+            &serde_json::json!({ "mode": "test" }),
+            "secret-handle-1",
+        )
+        .unwrap();
+    let second = store
+        .reserve_fault(
+            "fault-run",
+            None,
+            "noop",
+            "vm-b",
+            &serde_json::json!({ "mode": "test2" }),
+            "secret-handle-2",
+        )
+        .unwrap();
+    assert_eq!(first.id, "flt-1");
+    assert_eq!(first.state, "applying");
+    assert!(second.id.starts_with("flt-"));
+    store.update_fault_handle(&first.id, "ok").unwrap();
+    let active = store.set_fault_state(&first.id, "active", None).unwrap();
+    assert_eq!(active.state, "active");
+    assert_eq!(active.handle, "ok");
+
+    let unhealed = store.list_unhealed_faults("fault-run").unwrap();
+    assert_eq!(unhealed.len(), 2);
+    assert_eq!(unhealed[0].id, second.id);
+    assert_eq!(unhealed[1].id, first.id);
+
+    let failed = store
+        .set_fault_state(&second.id, "failed", Some("boom"))
+        .unwrap();
+    assert_eq!(failed.state, "failed");
+    assert_eq!(failed.error.as_deref(), Some("boom"));
+    let healed = store.set_fault_state(&first.id, "healed", None).unwrap();
+    assert_eq!(healed.state, "healed");
+    assert!(healed.healed_at_ms.is_some());
+
+    drop(store);
+    let reopened = RunStore::open(&directory).unwrap();
+    let run = reopened.get("fault-run").unwrap().unwrap();
+    assert_eq!(run.faults.len(), 2);
+    assert_eq!(run.faults[0].id, first.id);
+    assert_eq!(run.faults[0].state, "healed");
+    assert_eq!(run.faults[1].state, "failed");
+    let json = serde_json::to_string(&run).unwrap();
+    assert!(!json.contains("secret-handle-2"));
+    assert!(!json.contains("handle"));
+
+    let unhealed = reopened.list_unhealed_faults("fault-run").unwrap();
+    assert_eq!(unhealed.len(), 1);
+    assert_eq!(unhealed[0].id, second.id);
+
+    assert!(
+        reopened
+            .get_fault("fault-run", &first.id)
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        reopened
+            .get_fault("other-run", &first.id)
+            .unwrap()
+            .is_none()
+    );
+
+    let events = reopened.list_events("fault-run").unwrap().unwrap();
+    assert_eq!(events.len(), 3);
+    assert_eq!(events[0].kind, "run_created");
+    assert_eq!(events[1].kind, "fault_applying");
+    assert_eq!(events[1].subject, first.id);
+    assert_eq!(events[2].kind, "fault_applying");
+    assert_eq!(events[2].subject, second.id);
+    assert!(events[0].seq < events[1].seq && events[1].seq < events[2].seq);
+
+    drop(reopened);
+    fs::remove_dir_all(directory).unwrap();
+}

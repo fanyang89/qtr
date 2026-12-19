@@ -12,10 +12,11 @@ All endpoints are authenticated and relative to `/api/v1`:
 | Method | Path | Behavior |
 | --- | --- | --- |
 | `PUT` | `/runs/{id}` | Create an active run, or return the existing run unchanged |
-| `GET` | `/runs` | List runs and their resource records |
+| `GET` | `/runs` | List runs and their resource and fault records |
 | `GET` | `/runs/{id}` | Inspect one run |
+| `GET` | `/runs/{id}/events` | List the append-only millisecond timeline for one run |
 | `POST` | `/runs/{id}/resources` | Record intent and create/recover one resource |
-| `POST` | `/runs/{id}/cleanup` | Forcibly stop owned VMs and remove owned resources |
+| `POST` | `/runs/{id}/cleanup` | Check fault records, forcibly stop owned VMs, and remove owned resources |
 
 Run IDs contain 1–63 ASCII letters, numbers, dots, underscores or hyphens and
 start with a letter or number. A closed run cannot be reopened. Resource IDs
@@ -60,9 +61,33 @@ the existing clone, cloud-init, or VM creation schema:
 ```
 
 VM creation defines but does not start the VM. Start it through the ordinary
-`POST /vms/{name}/start` endpoint. The source image is only a clone input: it is
+`POST /vms/{name}/start` endpoint. VM creation accepts either `networkId` for a
+single libvirt network or `interfaces` (mutually exclusive) for multi-NIC VMs
+with optional `mac` and `mtu` fields. Retrieve trailing console output via
+`GET /vms/{name}/serial-log` (optional `maxBytes` query parameter, default
+262144, max 4194304). The source image is only a clone input: it is
 **not** enrolled in the run or deleted by run cleanup. Uploaded base images and
 networks remain independently managed.
+
+Each run response includes a `faults` array tracking host-side fault records
+(`id`, `kind`, `target`, `state`, `spec`, optional `error`, `createdAtMs`, and
+optional `healedAtMs`). Internal rollback handles are omitted from API
+responses. Only simulated `noop` recovery is implemented. There is no public
+fault injection endpoint. Network and block faults applied outside qtr must
+be reversed separately.
+
+The `qtr run` CLI wraps these endpoints using `--api-url` (`QTR_API_URL`) and
+`--token` / `--token-file` (`QTR_API_TOKEN` / `QTR_API_TOKEN_FILE`).
+Use HTTPS for remote servers. The default is `http://127.0.0.1:8080`.
+Add `--json` to print the full API response.
+
+```sh
+qtr run create my-run
+qtr run list
+qtr run show my-run
+qtr run events my-run
+qtr run cleanup my-run
+```
 
 A resource response contains `kind` (`image`, `media`, or `vm`), `id`, and
 `state` (`creating`, `ready`, or `deleted`). Retry the same run, resource ID and
@@ -74,12 +99,15 @@ recovered by retrying: qtr verifies its identity rather than adopting its name.
 
 **Cleanup is destructive: it forcibly stops the run's VMs.** It must be requested
 explicitly. It transitions the run from `active` to `cleaning` before deleting
-anything and rejects new provisioning once cleanup starts. It checks all known
-resource identities, then removes VMs, seed media and clones, in dependency
-order. Existing install reservations, VM references and backing-image guards
-still apply. An error stops cleanup; already-completed deletions remain recorded.
-Retry the same cleanup endpoint to continue. Success leaves a `closed` record;
-repeated cleanup of a closed run is a no-op.
+anything and rejects new provisioning once cleanup starts. It processes
+unhealed fault records in reverse creation order and stops with `409` on an
+unsupported fault kind or a failed recovery, leaving VMs and disks intact.
+After faults are healed, it checks all known resource identities, then removes
+VMs, seed media and clones, in dependency order. Existing install reservations,
+VM references and backing-image guards still apply. An error stops cleanup;
+already-completed deletions remain recorded. Retry the same cleanup endpoint
+to continue. Success leaves a `closed` record; repeated cleanup of a closed run
+is a no-op.
 
 After a client crash, query the run by its known ID and call cleanup. After a
 qtr restart, retain the same state, image and media roots and libvirt connection.

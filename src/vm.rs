@@ -3836,7 +3836,7 @@ fn validate_disk_iotune(io_tune: &VmDiskIoTune) -> Result<()> {
     Ok(())
 }
 
-fn validate_interfaces(interfaces: &[VmInterfaceEntry]) -> Result<()> {
+pub(crate) fn validate_interfaces(interfaces: &[VmInterfaceEntry]) -> Result<()> {
     let mut ids = BTreeSet::new();
     let mut macs = BTreeSet::new();
     for entry in interfaces {

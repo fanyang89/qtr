@@ -1,7 +1,9 @@
+pub mod api_client;
 pub mod cli_table;
 pub mod config;
 pub mod disk;
 pub mod domain_xml;
+pub mod fault;
 pub mod guest_agent;
 pub mod host;
 pub mod installer;
@@ -9,6 +11,7 @@ pub mod jobs;
 pub mod kernel;
 mod libvirt;
 pub mod network;
+pub mod run_cli;
 pub mod runs;
 pub mod skill;
 pub mod storage;
