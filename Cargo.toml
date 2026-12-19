@@ -16,7 +16,7 @@ comfy-table = "8"
 duct = "1"
 futures-util = "0.3"
 if-addrs = "0.16"
-nix = { version = "0.31", features = ["user"] }
+nix = { version = "0.32", features = ["user"] }
 roxmltree = "0.20"
 rusqlite = { version = "0.44", features = ["bundled"] }
 rustix = { version = "1", features = ["fs", "net", "process"] }
