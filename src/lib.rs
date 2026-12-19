@@ -4,6 +4,7 @@ pub mod config;
 pub mod disk;
 pub mod domain_xml;
 pub mod fault;
+pub mod fault_cli;
 pub mod guest_agent;
 pub mod host;
 pub mod installer;

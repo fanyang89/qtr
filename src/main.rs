@@ -2,7 +2,7 @@ use anyhow::Result;
 use clap::Parser;
 use qtr::{
     config::{Cli, Command},
-    disk, host, kernel, network, run_cli, skill, storage, vm, web,
+    disk, fault_cli, host, kernel, network, run_cli, skill, storage, vm, web,
 };
 
 fn main() -> Result<()> {
@@ -15,6 +15,7 @@ fn main() -> Result<()> {
         Command::Net(args) => network::run(args),
         Command::Vm(args) => vm::run(args),
         Command::Run(args) => run_cli::run(args),
+        Command::Fault(args) => fault_cli::run(args),
         Command::Skill { command } => skill::run(command),
         Command::Kernel { command } => match kernel::run(command) {
             Ok(code) => std::process::exit(code),

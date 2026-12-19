@@ -143,6 +143,7 @@ struct VncTicketResponse {
 enum AppError {
     Vm(vm::VmApiError),
     BadRequest(anyhow::Error),
+    Forbidden(String),
     NotFound,
     Conflict(String),
     PayloadTooLarge,
@@ -159,6 +160,7 @@ impl AppError {
             Self::Vm(vm::VmApiError::NotFound(_)) => StatusCode::NOT_FOUND,
             Self::Vm(vm::VmApiError::Conflict(_)) => StatusCode::CONFLICT,
             Self::BadRequest(_) => StatusCode::BAD_REQUEST,
+            Self::Forbidden(_) => StatusCode::FORBIDDEN,
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::Conflict(_) => StatusCode::CONFLICT,
             Self::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
@@ -173,6 +175,7 @@ impl AppError {
         match self {
             Self::Vm(error) => error,
             Self::BadRequest(error) => error,
+            Self::Forbidden(error) => error,
             Self::NotFound => &"resource not found",
             Self::Conflict(error) => error,
             Self::PayloadTooLarge => &"payload too large",
@@ -194,6 +197,18 @@ impl From<vm::VmApiError> for AppError {
     }
 }
 
+impl From<crate::fault::FaultError> for AppError {
+    fn from(error: crate::fault::FaultError) -> Self {
+        match error {
+            crate::fault::FaultError::BadRequest(error) => Self::BadRequest(error),
+            crate::fault::FaultError::NotFound(_) => Self::NotFound,
+            crate::fault::FaultError::Forbidden(detail) => Self::Forbidden(detail),
+            crate::fault::FaultError::Conflict(detail) => Self::Conflict(detail),
+            crate::fault::FaultError::Internal(error) => Self::Internal(error),
+        }
+    }
+}
+
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
         let status = self.status();
@@ -201,6 +216,7 @@ impl IntoResponse for AppError {
         let (title, detail) = match &self {
             Self::Vm(vm::VmApiError::InvalidRequest(error)) => ("Bad Request", error.to_string()),
             Self::BadRequest(error) => ("Bad Request", error.to_string()),
+            Self::Forbidden(detail) => ("Forbidden", detail.clone()),
             Self::Vm(vm::VmApiError::NotFound(detail)) => ("Not Found", detail.clone()),
             Self::NotFound => ("Not Found", "The resource was not found.".to_string()),
             Self::Conflict(detail) => ("Conflict", detail.clone()),
@@ -789,6 +805,10 @@ fn documented_api(state: &AppState) -> (Router<AppState>, utoipa::openapi::OpenA
         .routes(routes!(run_api::create_run, run_api::get_run))
         .routes(routes!(run_api::list_runs))
         .routes(routes!(run_api::list_run_events))
+        .routes(routes!(run_api::list_run_faults, run_api::inject_fault))
+        .routes(routes!(run_api::heal_all_run_faults))
+        .routes(routes!(run_api::observe_run_fault))
+        .routes(routes!(run_api::heal_run_fault))
         .routes(routes!(run_api::cleanup_run))
         .routes(routes!(list_vms, create_vm))
         .routes(routes!(get_vm, update_vm, undefine_vm))

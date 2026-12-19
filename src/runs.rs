@@ -454,6 +454,15 @@ impl RunStore {
                 "fault_healed"
             };
             Self::record_event(&tx, &run_id, event, fault_id, &detail)?;
+        } else if previous == "applying" && matches!(state, "active" | "failed") {
+            let mut detail = json!({"kind": fault.kind, "target": fault.target});
+            let event = if state == "failed" {
+                detail["error"] = json!(error);
+                "fault_apply_failed"
+            } else {
+                "fault_active"
+            };
+            Self::record_event(&tx, &run_id, event, fault_id, &detail)?;
         }
         tx.commit()?;
         Ok(fault)

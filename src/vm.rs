@@ -5833,6 +5833,235 @@ pub(crate) fn define_new_by_manifest(
     Ok(())
 }
 
+pub(crate) fn parse_live_interfaces_from_xml(xml: &str) -> Result<Vec<LiveVmInterface>> {
+    let document = Document::parse(xml).context("failed to parse live domain XML")?;
+    let devices = document
+        .descendants()
+        .find(|node| node.has_tag_name("devices"))
+        .context("domain XML is missing <devices>")?;
+    let mut interfaces = Vec::new();
+    for (index, interface) in devices
+        .children()
+        .filter(|child| child.has_tag_name("interface"))
+        .enumerate()
+    {
+        let interface_type = match interface.attribute("type") {
+            Some("network") => VmInterfaceType::Network,
+            Some("bridge") => VmInterfaceType::Bridge,
+            Some("direct") => VmInterfaceType::Direct,
+            _ => continue,
+        };
+        let source_node = optional_child(interface, "source");
+        let network = source_node
+            .and_then(|node| node.attribute("network"))
+            .map(str::to_string);
+        let bridge = source_node
+            .and_then(|node| node.attribute("bridge"))
+            .map(str::to_string);
+        let target_dev = optional_child(interface, "target")
+            .and_then(|node| node.attribute("dev"))
+            .map(str::to_string);
+        let mac = optional_child(interface, "mac")
+            .and_then(|node| node.attribute("address"))
+            .map(str::to_string);
+        let id = optional_child(interface, "alias")
+            .and_then(|alias| alias.attribute("name"))
+            .and_then(|alias| alias.strip_prefix("ua-qtr-nic-"))
+            .filter(|id| is_valid_disk_id(id))
+            .map(str::to_string)
+            .or_else(|| {
+                mac.as_deref()
+                    .map(|mac| format!("nic-{}", mac.replace(':', "-")))
+            })
+            .or_else(|| target_dev.as_deref().map(|dev| format!("nic-{dev}")))
+            .unwrap_or_else(|| format!("nic-{}", index + 1));
+        let link_up = optional_child(interface, "link").and_then(|link| link.attribute("state"))
+            != Some("down");
+        interfaces.push(LiveVmInterface {
+            id,
+            interface_type,
+            network,
+            bridge,
+            target_dev,
+            mac,
+            link_up,
+            device_xml: xml[interface.range()].to_string(),
+        });
+    }
+    Ok(interfaces)
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LiveVmInterface {
+    pub id: String,
+    pub interface_type: VmInterfaceType,
+    pub network: Option<String>,
+    pub bridge: Option<String>,
+    pub target_dev: Option<String>,
+    pub mac: Option<String>,
+    pub link_up: bool,
+    pub device_xml: String,
+}
+
+pub(crate) fn inspect_live_interfaces(
+    connect_uri: &str,
+    vm_name: &str,
+    expected_uuid: &str,
+) -> Result<Vec<LiveVmInterface>> {
+    let conn = connect(connect_uri)?;
+    let domain = Domain::lookup_by_name(&conn, vm_name)
+        .with_context(|| format!("VM {vm_name} does not exist"))?;
+    let uuid = domain
+        .get_uuid_string()
+        .with_context(|| format!("failed to read UUID for VM {vm_name}"))?;
+    if uuid != expected_uuid {
+        bail!("VM identity mismatch: {vm_name}");
+    }
+    if !domain
+        .is_active()
+        .with_context(|| format!("failed to query state for VM {vm_name}"))?
+    {
+        bail!("VM {vm_name} is not running");
+    }
+    let xml = domain
+        .get_xml_desc(0)
+        .with_context(|| format!("failed to read live XML for VM {vm_name}"))?;
+    parse_live_interfaces_from_xml(&xml)
+}
+
+pub(crate) fn patch_interface_link_xml(interface_xml: &str, up: bool) -> Result<String> {
+    let document = Document::parse(interface_xml).context("failed to parse interface XML")?;
+    let root = document.root_element();
+    if !root.has_tag_name("interface") {
+        bail!("expected <interface> root element");
+    }
+    let state = if up { "up" } else { "down" };
+    if let Some(link) = optional_child(root, "link") {
+        let mut patched = String::with_capacity(interface_xml.len() + 8);
+        patched.push_str(&interface_xml[..link.range().start]);
+        patched.push_str(&format!("<link state='{state}'/>"));
+        patched.push_str(&interface_xml[link.range().end..]);
+        return Ok(patched);
+    }
+    let close = interface_xml
+        .rfind("</interface>")
+        .context("interface XML is missing closing </interface> tag")?;
+    let mut patched = String::with_capacity(interface_xml.len() + 32);
+    patched.push_str(&interface_xml[..close]);
+    patched.push_str(&format!("  <link state='{state}'/>\n"));
+    patched.push_str(&interface_xml[close..]);
+    Ok(patched)
+}
+
+fn find_live_interface<'a>(
+    interfaces: &'a [LiveVmInterface],
+    interface_id: &str,
+) -> Option<&'a LiveVmInterface> {
+    interfaces
+        .iter()
+        .find(|iface| iface.id == interface_id)
+        .or_else(|| {
+            interfaces
+                .iter()
+                .find(|iface| iface.mac.as_deref() == Some(interface_id))
+        })
+        .or_else(|| {
+            interfaces
+                .iter()
+                .find(|iface| iface.target_dev.as_deref() == Some(interface_id))
+        })
+}
+
+pub(crate) fn set_live_interface_link(
+    connect_uri: &str,
+    vm_name: &str,
+    expected_uuid: &str,
+    interface_id: &str,
+    up: bool,
+) -> Result<bool> {
+    let conn = connect(connect_uri)?;
+    let domain = match Domain::lookup_by_name(&conn, vm_name) {
+        Ok(domain) => domain,
+        Err(error) if error.code() == virt::error::ErrorNumber::NoDomain && up => {
+            return Ok(false);
+        }
+        Err(error) => {
+            return Err(error).with_context(|| format!("VM {vm_name} does not exist"));
+        }
+    };
+    let uuid = domain
+        .get_uuid_string()
+        .with_context(|| format!("failed to read UUID for VM {vm_name}"))?;
+    if uuid != expected_uuid {
+        bail!("VM identity mismatch: {vm_name}");
+    }
+    if !domain
+        .is_active()
+        .with_context(|| format!("failed to query state for VM {vm_name}"))?
+    {
+        if up {
+            return Ok(false);
+        }
+        bail!("VM {vm_name} is not running");
+    }
+    let xml = domain
+        .get_xml_desc(0)
+        .with_context(|| format!("failed to read live XML for VM {vm_name}"))?;
+    let interfaces = parse_live_interfaces_from_xml(&xml)?;
+    let iface = find_live_interface(&interfaces, interface_id)
+        .with_context(|| format!("interface {interface_id:?} not found on VM {vm_name}"))?;
+    let patched = patch_interface_link_xml(&iface.device_xml, up)?;
+    domain
+        .update_device_flags(&patched, sys::VIR_DOMAIN_DEVICE_MODIFY_LIVE)
+        .with_context(|| format!("failed to update link state for {vm_name}/{interface_id}"))?;
+    Ok(true)
+}
+
+pub(crate) fn get_live_interface_link_state(
+    connect_uri: &str,
+    vm_name: &str,
+    expected_uuid: &str,
+    interface_id: &str,
+) -> Result<Option<bool>> {
+    Ok(
+        current_live_interface(connect_uri, vm_name, expected_uuid, interface_id)?
+            .map(|iface| iface.link_up),
+    )
+}
+
+pub(crate) fn current_live_interface(
+    connect_uri: &str,
+    vm_name: &str,
+    expected_uuid: &str,
+    interface_id: &str,
+) -> Result<Option<LiveVmInterface>> {
+    let conn = connect(connect_uri)?;
+    let domain = match Domain::lookup_by_name(&conn, vm_name) {
+        Ok(domain) => domain,
+        Err(error) if error.code() == virt::error::ErrorNumber::NoDomain => return Ok(None),
+        Err(error) => return Err(error).with_context(|| format!("failed to query VM {vm_name}")),
+    };
+    let uuid = domain
+        .get_uuid_string()
+        .with_context(|| format!("failed to read UUID for VM {vm_name}"))?;
+    if uuid != expected_uuid {
+        bail!("VM identity mismatch: {vm_name}");
+    }
+    if !domain
+        .is_active()
+        .with_context(|| format!("failed to query state for VM {vm_name}"))?
+    {
+        return Ok(None);
+    }
+    let xml = domain
+        .get_xml_desc(0)
+        .with_context(|| format!("failed to read live XML for VM {vm_name}"))?;
+    let interfaces = parse_live_interfaces_from_xml(&xml)?;
+    Ok(interfaces
+        .into_iter()
+        .find(|iface| iface.id == interface_id))
+}
+
 pub(crate) fn remove_cdrom_by_media_path(
     connect_uri: &str,
     name: &str,
@@ -9204,5 +9433,49 @@ interfaces:
             iso.display()
         );
         assert!(domain_xml_uses_media(&xml, &iso.canonicalize().unwrap()).unwrap());
+    }
+
+    #[test]
+    fn parses_live_interfaces_and_patches_link_state() {
+        let xml = r#"<domain><devices>
+            <interface type='network'>
+              <mac address='52:54:00:11:22:33'/>
+              <source network='default' bridge='virbr0'/>
+              <target dev='vnet1'/>
+              <model type='virtio'/>
+              <alias name='ua-qtr-nic-mgmt'/>
+            </interface>
+            <interface type='bridge'>
+              <mac address='52:54:00:44:55:66'/>
+              <source bridge='br-lab'/>
+              <target dev='vnet2'/>
+              <link state='down'/>
+              <model type='virtio'/>
+            </interface>
+        </devices></domain>"#;
+        let interfaces = parse_live_interfaces_from_xml(xml).unwrap();
+        assert_eq!(interfaces.len(), 2);
+        assert_eq!(interfaces[0].id, "mgmt");
+        assert_eq!(interfaces[0].network.as_deref(), Some("default"));
+        assert_eq!(interfaces[0].bridge.as_deref(), Some("virbr0"));
+        assert_eq!(interfaces[0].target_dev.as_deref(), Some("vnet1"));
+        assert!(interfaces[0].link_up);
+
+        assert_eq!(interfaces[1].id, "nic-52-54-00-44-55-66");
+        assert_eq!(interfaces[1].interface_type, VmInterfaceType::Bridge);
+        assert_eq!(interfaces[1].bridge.as_deref(), Some("br-lab"));
+        assert!(!interfaces[1].link_up);
+
+        let down_xml = patch_interface_link_xml(&interfaces[0].device_xml, false).unwrap();
+        assert!(down_xml.contains("<link state='down'/>"));
+        let doc = Document::parse(&down_xml).unwrap();
+        assert_eq!(
+            optional_child(doc.root_element(), "link").and_then(|n| n.attribute("state")),
+            Some("down")
+        );
+
+        let up_xml = patch_interface_link_xml(&interfaces[1].device_xml, true).unwrap();
+        assert!(up_xml.contains("<link state='up'/>"));
+        assert!(!up_xml.contains("state='down'"));
     }
 }

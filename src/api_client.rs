@@ -37,16 +37,33 @@ impl ApiClient {
     }
 
     pub fn request_json(&self, method: Method, path: &str) -> Result<Value> {
+        self.send_json(method, path, None)
+    }
+
+    pub fn request_json_with_body(
+        &self,
+        method: Method,
+        path: &str,
+        body: &Value,
+    ) -> Result<Value> {
+        self.send_json(method, path, Some(body))
+    }
+
+    fn send_json(&self, method: Method, path: &str, body: Option<&Value>) -> Result<Value> {
         let mut url = self.base.clone();
         url.path_segments_mut()
             .expect("HTTP URL")
             .pop_if_empty()
             .extend(path.trim_start_matches('/').split('/'));
-        let response = self
+        let mut request = self
             .client
             .request(method.clone(), url)
             .bearer_auth(&self.token)
-            .header(reqwest::header::ACCEPT, "application/json")
+            .header(reqwest::header::ACCEPT, "application/json");
+        if let Some(body) = body {
+            request = request.json(body);
+        }
+        let response = request
             .send()
             .with_context(|| format!("failed to send {method} {path}"))?;
         let status = response.status();
