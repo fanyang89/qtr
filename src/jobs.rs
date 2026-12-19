@@ -639,6 +639,10 @@ impl JobService {
         &self.roots.media
     }
 
+    pub fn log_root(&self) -> &Path {
+        &self.roots.logs
+    }
+
     pub fn active_media_users(&self, id: &str) -> Result<Vec<String>> {
         self.store.active_media_users(id)
     }

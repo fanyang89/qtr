@@ -228,10 +228,24 @@ struct CreateVmRequest {
     name: String,
     resources: CreateVmResources,
     disks: Vec<CreateVmDisk>,
-    network_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    network_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    interfaces: Option<Vec<CreateVmInterface>>,
     media_id: Option<String>,
     cdroms: Option<Vec<CreateVmCdrom>>,
     console: CreateVmConsole,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CreateVmInterface {
+    id: String,
+    network_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mac: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mtu: Option<u32>,
 }
 
 #[derive(Deserialize, Serialize, utoipa::ToSchema)]
@@ -459,7 +473,44 @@ fn default_vnc_listen() -> String {
 }
 
 impl CreateVmRequest {
+    fn network_interfaces(&self) -> Result<Option<Vec<vm::VmInterfaceEntry>>> {
+        let list = match (&self.network_id, &self.interfaces) {
+            (Some(_), Some(_)) => anyhow::bail!("networkId and interfaces are mutually exclusive"),
+            (None, None) => anyhow::bail!("networkId or interfaces is required"),
+            (Some(id), None) if id.trim().is_empty() => {
+                anyhow::bail!("networkId must not be empty")
+            }
+            (Some(_), None) => return Ok(None),
+            (None, Some(list)) if list.is_empty() => {
+                anyhow::bail!("at least one interface is required")
+            }
+            (None, Some(list)) => list,
+        };
+        let entries = list
+            .iter()
+            .map(|iface| {
+                vm::VmInterfaceEntry::present(vm::VmInterface {
+                    id: iface.id.clone(),
+                    interface_type: vm::VmInterfaceType::Network,
+                    source: iface.network_id.clone(),
+                    model: "virtio".to_string(),
+                    mac: iface.mac.clone(),
+                    mode: vm::VmOptionalValue::Preserve,
+                    vlan: vm::VmOptionalValue::Preserve,
+                    mtu: iface.mtu.map_or(
+                        vm::VmOptionalValue::Preserve,
+                        vm::VmOptionalValue::configured,
+                    ),
+                    link: vm::VmOptionalValue::Preserve,
+                })
+            })
+            .collect::<Vec<_>>();
+        vm::validate_interfaces(&entries)?;
+        Ok(Some(entries))
+    }
+
     fn into_manifest(self, jobs: &JobService) -> Result<vm::VmManifest> {
+        let interfaces = self.network_interfaces()?;
         if self.disks.is_empty() {
             anyhow::bail!("at least one managed image is required");
         }
@@ -558,14 +609,30 @@ impl CreateVmRequest {
             }),
             memory_gib: self.resources.memory_mib.div_ceil(1024),
             vcpus: self.resources.vcpus,
-            network: Some(self.network_id),
-            interfaces: None,
+            network: self.network_id,
+            interfaces,
             graphics: self.console.graphics,
             vnc_listen: "127.0.0.1".to_string(),
             vnc_port: None,
             serial_log,
         })
     }
+}
+
+pub(super) fn ensure_manifest_networks_active(uri: &str, manifest: &vm::VmManifest) -> Result<()> {
+    if let Some(network_id) = manifest.network.as_deref() {
+        network::ensure_active(uri, network_id)?;
+    }
+    if let Some(interfaces) = manifest.interfaces.as_deref() {
+        let mut checked = std::collections::HashSet::new();
+        for iface in interfaces.iter().filter_map(|entry| entry.as_present()) {
+            if iface.interface_type == vm::VmInterfaceType::Network && checked.insert(&iface.source)
+            {
+                network::ensure_active(uri, &iface.source)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn run(args: WebArgs) -> Result<()> {
@@ -668,6 +735,16 @@ fn app_with_iso_limit(
     )
 }
 
+#[cfg(test)]
+pub(crate) fn test_app_router(
+    connect_uri: String,
+    web_dir: PathBuf,
+    api_token: String,
+    jobs: Option<JobService>,
+) -> Router {
+    app(connect_uri, web_dir, api_token, jobs)
+}
+
 fn app_with_upload_limits(
     connect_uri: String,
     web_dir: PathBuf,
@@ -711,10 +788,12 @@ fn documented_api(state: &AppState) -> (Router<AppState>, utoipa::openapi::OpenA
     let protected_api = OpenApiRouter::new()
         .routes(routes!(run_api::create_run, run_api::get_run))
         .routes(routes!(run_api::list_runs))
+        .routes(routes!(run_api::list_run_events))
         .routes(routes!(run_api::cleanup_run))
         .routes(routes!(list_vms, create_vm))
         .routes(routes!(get_vm, update_vm, undefine_vm))
         .routes(routes!(get_vm_guest_status))
+        .routes(routes!(get_vm_serial_log))
         .routes(routes!(start_vm))
         .routes(routes!(reboot_vm))
         .routes(routes!(reset_vm))
@@ -922,6 +1001,158 @@ async fn get_vm_guest_status(
     Ok(Json(status))
 }
 
+#[derive(Deserialize, utoipa::IntoParams)]
+#[serde(rename_all = "camelCase")]
+#[into_params(parameter_in = Query)]
+struct SerialLogQuery {
+    /// Maximum trailing bytes to return (default 262144, max 4194304).
+    #[param(minimum = 1)]
+    max_bytes: Option<usize>,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+struct VmSerialLogResponse {
+    name: String,
+    path: String,
+    total_bytes: u64,
+    truncated: bool,
+    content: String,
+}
+
+const DEFAULT_SERIAL_LOG_BYTES: usize = 256 * 1024;
+const MAX_SERIAL_LOG_BYTES: usize = 4 * 1024 * 1024;
+
+#[utoipa::path(
+    get,
+    path = "/vms/{name}/serial-log",
+    tag = "vms",
+    security(("bearerAuth" = [])),
+    params(("name" = String, Path, description = "VM name"), SerialLogQuery),
+    responses(
+        (status = OK, body = VmSerialLogResponse),
+        (status = BAD_REQUEST, body = ProblemDetails, content_type = "application/problem+json"),
+        (status = NOT_FOUND, body = ProblemDetails, content_type = "application/problem+json"),
+        (status = UNAUTHORIZED, body = ProblemDetails, content_type = "application/problem+json"),
+        (status = CONFLICT, body = ProblemDetails, content_type = "application/problem+json"),
+        (status = INTERNAL_SERVER_ERROR, body = ProblemDetails, content_type = "application/problem+json")
+    )
+)]
+async fn get_vm_serial_log(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    query: std::result::Result<Query<SerialLogQuery>, QueryRejection>,
+) -> AppResult<Json<VmSerialLogResponse>> {
+    let Query(query) = query.map_err(|error| AppError::BadRequest(error.into()))?;
+    let limit = match query.max_bytes {
+        Some(0) => {
+            return Err(AppError::BadRequest(anyhow::anyhow!(
+                "maxBytes must be greater than zero"
+            )));
+        }
+        Some(value) => value.min(MAX_SERIAL_LOG_BYTES),
+        None => DEFAULT_SERIAL_LOG_BYTES,
+    };
+    let jobs = job_service(&state)?;
+    let connect_uri = state.connect_uri;
+    let vm_name = name.clone();
+    let summary = run_libvirt(move || vm::get_summary(&connect_uri, &vm_name)).await?;
+    let Some(serial_path_str) = summary.serial_log else {
+        return Err(AppError::Vm(vm::VmApiError::NotFound(format!(
+            "VM {name} has no serial log configured"
+        ))));
+    };
+    let serial_path = PathBuf::from(&serial_path_str);
+    if !serial_path.is_absolute() {
+        return Err(AppError::Conflict(
+            "VM serial log path is outside managed log root".to_string(),
+        ));
+    }
+    let log_root = jobs
+        .log_root()
+        .canonicalize()
+        .context("failed to resolve managed log root")?;
+    let parent = serial_path.parent().ok_or_else(|| {
+        AppError::Conflict("VM serial log path is outside managed log root".to_string())
+    })?;
+    let canonical_parent = match parent.canonicalize() {
+        Ok(path) => path,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(AppError::Conflict(
+                "VM serial log path is outside managed log root".to_string(),
+            ));
+        }
+        Err(error) => return Err(AppError::Internal(error.into())),
+    };
+    if !canonical_parent.starts_with(&log_root) {
+        return Err(AppError::Conflict(
+            "VM serial log path is outside managed log root".to_string(),
+        ));
+    }
+    let mut file = match OpenOptions::new()
+        .read(true)
+        .custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32)
+        .open(&serial_path)
+        .await
+    {
+        Ok(file) => file,
+        Err(error) if error.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error()) => {
+            return Err(AppError::Conflict(
+                "VM serial log must be a regular file".to_string(),
+            ));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Json(VmSerialLogResponse {
+                name,
+                path: serial_path_str,
+                total_bytes: 0,
+                truncated: false,
+                content: String::new(),
+            }));
+        }
+        Err(error) => return Err(AppError::Internal(error.into())),
+    };
+    let metadata = file
+        .metadata()
+        .await
+        .context("failed to inspect VM serial log")?;
+    if !metadata.is_file() {
+        return Err(AppError::Conflict(
+            "VM serial log path is outside managed log root".to_string(),
+        ));
+    }
+    let (total_bytes, buffer) = read_serial_tail(&mut file, metadata.len(), limit).await?;
+    Ok(Json(VmSerialLogResponse {
+        name,
+        path: serial_path_str,
+        total_bytes,
+        truncated: total_bytes > buffer.len() as u64,
+        content: String::from_utf8_lossy(&buffer).into_owned(),
+    }))
+}
+
+async fn read_serial_tail(
+    file: &mut tokio::fs::File,
+    size: u64,
+    limit: usize,
+) -> Result<(u64, Vec<u8>)> {
+    let offset = size.saturating_sub(limit as u64);
+    file.seek(std::io::SeekFrom::Start(offset)).await?;
+    let count = size - offset;
+    let mut buffer = Vec::with_capacity(count as usize);
+    file.take(count).read_to_end(&mut buffer).await?;
+    if buffer.len() as u64 == count {
+        return Ok((size, buffer));
+    }
+    // The file shrank after stat. Retry once against the new end.
+    let size = file.metadata().await?.len();
+    let offset = size.saturating_sub(limit as u64);
+    file.seek(std::io::SeekFrom::Start(offset)).await?;
+    buffer.clear();
+    file.take(size - offset).read_to_end(&mut buffer).await?;
+    Ok((size, buffer))
+}
+
 #[utoipa::path(
     post,
     path = "/vms",
@@ -959,8 +1190,7 @@ async fn create_vm(
                 .into_manifest(&jobs)
                 .map_err(vm::VmApiError::InvalidRequest)?;
             reject_writable_backing_images(&jobs, &image_ids)?;
-            let network_id = manifest.network.clone().unwrap_or_default();
-            network::ensure_active(&connect_uri, &network_id)
+            ensure_manifest_networks_active(&connect_uri, &manifest)
                 .map_err(vm::VmApiError::InvalidRequest)?;
             let attachments = vm::managed_image_attachments(&connect_uri, jobs.image_root())
                 .map_err(vm::VmApiError::Internal)?;
@@ -4306,6 +4536,20 @@ mod tests {
     }
 
     #[test]
+    fn serial_log_limit_is_optional_query_parameter() {
+        let doc = serde_json::to_value(openapi_document()).unwrap();
+        let params = &doc["paths"]["/api/v1/vms/{name}/serial-log"]["get"]["parameters"];
+        let limit = params
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == "maxBytes")
+            .unwrap();
+        assert_eq!(limit["in"], "query");
+        assert_ne!(limit["required"], true);
+    }
+
+    #[test]
     fn committed_openapi_document_is_current() {
         let generated = format!(
             "{}\n",
@@ -4444,5 +4688,224 @@ mod tests {
             "127.0.0.1:8080"
         ));
         assert!(!origin_matches_host("http://127.0.0.1:8080", ""));
+    }
+
+    #[test]
+    fn create_vm_request_validates_multi_nic_interfaces() {
+        let directory = std::env::temp_dir().join(format!("qtr-multinic-req-{}", Uuid::new_v4()));
+        let images = directory.join("images");
+        let jobs = JobService::start(JobRoots {
+            state: directory.join("state"),
+            images: images.clone(),
+            media: directory.join("media"),
+            logs: directory.join("logs"),
+            connect_uri: "test:///default".to_string(),
+        })
+        .unwrap();
+        jobs.create_image(
+            "system.qcow2",
+            crate::config::DiskFormat::Qcow2,
+            1024 * 1024,
+        )
+        .unwrap();
+
+        let both: CreateVmRequest = serde_json::from_value(serde_json::json!({
+            "name": "bad-both",
+            "resources": { "vcpus": 1, "memoryMib": 256 },
+            "disks": [{ "imageId": "system.qcow2", "format": "qcow2", "bus": "virtio-blk" }],
+            "networkId": "default",
+            "interfaces": [{ "id": "mgmt", "networkId": "default" }],
+            "console": { "graphics": "none", "serialLog": false }
+        }))
+        .unwrap();
+        assert!(both.into_manifest(&jobs).is_err());
+
+        let neither: CreateVmRequest = serde_json::from_value(serde_json::json!({
+            "name": "bad-neither",
+            "resources": { "vcpus": 1, "memoryMib": 256 },
+            "disks": [{ "imageId": "system.qcow2", "format": "qcow2", "bus": "virtio-blk" }],
+            "console": { "graphics": "none", "serialLog": false }
+        }))
+        .unwrap();
+        assert!(neither.into_manifest(&jobs).is_err());
+
+        let empty: CreateVmRequest = serde_json::from_value(serde_json::json!({
+            "name": "bad-empty",
+            "resources": { "vcpus": 1, "memoryMib": 256 },
+            "disks": [{ "imageId": "system.qcow2", "format": "qcow2", "bus": "virtio-blk" }],
+            "interfaces": [],
+            "console": { "graphics": "none", "serialLog": false }
+        }))
+        .unwrap();
+        assert!(empty.into_manifest(&jobs).is_err());
+
+        let multi: CreateVmRequest = serde_json::from_value(serde_json::json!({
+            "name": "good-multi",
+            "resources": { "vcpus": 2, "memoryMib": 512 },
+            "disks": [{ "imageId": "system.qcow2", "format": "qcow2", "bus": "virtio-blk" }],
+            "interfaces": [
+                { "id": "mgmt", "networkId": "default", "mac": "52:54:00:aa:bb:cc" },
+                { "id": "peer", "networkId": "default", "mtu": 1450 }
+            ],
+            "console": { "graphics": "none", "serialLog": false }
+        }))
+        .unwrap();
+        let manifest = multi.into_manifest(&jobs).unwrap();
+        assert!(manifest.network.is_none());
+        let interfaces = manifest.interfaces.unwrap();
+        assert_eq!(interfaces.len(), 2);
+        assert_eq!(
+            interfaces[0].as_present().unwrap().mac.as_deref(),
+            Some("52:54:00:aa:bb:cc")
+        );
+        assert_eq!(
+            interfaces[1].as_present().unwrap().mtu,
+            vm::VmOptionalValue::configured(1450)
+        );
+
+        drop(jobs);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[tokio::test]
+    async fn serial_tail_recovers_after_truncation() {
+        let path = std::env::temp_dir().join(format!("qtr-tail-{}", Uuid::new_v4()));
+        std::fs::write(&path, "0123456789abcdef").unwrap();
+        let mut file = tokio::fs::File::open(&path).await.unwrap();
+        let size = file.metadata().await.unwrap().len();
+        std::fs::write(&path, "new").unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let (total, bytes) = read_serial_tail(&mut file, size, 6).await.unwrap();
+        assert_eq!(total, 3);
+        assert_eq!(bytes, b"new");
+    }
+
+    #[tokio::test]
+    async fn serial_log_endpoint_tails_and_confines_paths() {
+        if crate::test_support::in_subprocess() {
+            return;
+        }
+        let directory = std::env::temp_dir().join(format!("qtr-serial-log-{}", Uuid::new_v4()));
+        let _keepalive = crate::libvirt::Connect::open(Some("test:///default")).unwrap();
+        let jobs = JobService::start(JobRoots {
+            state: directory.join("state"),
+            images: directory.join("images"),
+            media: directory.join("media"),
+            logs: directory.join("logs"),
+            connect_uri: "test:///default".to_string(),
+        })
+        .unwrap();
+        jobs.create_image("root.qcow2", crate::config::DiskFormat::Qcow2, 1024 * 1024)
+            .unwrap();
+        let name = format!("qtr-serial-{}", Uuid::new_v4());
+        let no_log_name = format!("qtr-nolog-{}", Uuid::new_v4());
+        let outside_name = format!("qtr-outside-{}", Uuid::new_v4());
+        let router = app(
+            "test:///default".to_string(),
+            PathBuf::from("web/dist"),
+            "test-token".to_string(),
+            Some(jobs.clone()),
+        );
+
+        let create_vm = |vm_name: &str, serial_log: bool| {
+            let request: CreateVmRequest = serde_json::from_value(serde_json::json!({
+                "name": vm_name,
+                "resources": { "vcpus": 1, "memoryMib": 128 },
+                "disks": [{ "imageId": "root.qcow2", "format": "qcow2", "bus": "virtio-blk" }],
+                "networkId": "default",
+                "console": { "graphics": "none", "serialLog": serial_log }
+            }))
+            .unwrap();
+            vm::create_by_manifest("test:///default", request.into_manifest(&jobs).unwrap())
+                .unwrap();
+        };
+        create_vm(&name, true);
+        create_vm(&no_log_name, false);
+
+        // Create a VM whose serial log points outside the managed log root.
+        let outside_log = directory.join("outside.log");
+        std::fs::write(&outside_log, "secret").unwrap();
+        let outside_manifest = serde_json::from_value::<CreateVmRequest>(serde_json::json!({
+            "name": outside_name,
+            "resources": { "vcpus": 1, "memoryMib": 128 },
+            "disks": [{ "imageId": "root.qcow2", "format": "qcow2", "bus": "virtio-blk" }],
+            "networkId": "default",
+            "console": { "graphics": "none", "serialLog": false }
+        }))
+        .unwrap()
+        .pipe_manifest(&jobs, Some(outside_log.clone()));
+        vm::create_by_manifest("test:///default", outside_manifest).unwrap();
+
+        let fetch = |uri: &str| {
+            let router = router.clone();
+            let uri = uri.to_string();
+            async move {
+                router
+                    .oneshot(
+                        Request::get(uri)
+                            .header(header::AUTHORIZATION, "Bearer test-token")
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap()
+            }
+        };
+
+        // Missing file returns empty response before first boot.
+        let response = fetch(&format!("/api/v1/vms/{name}/serial-log")).await;
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "unexpected status {status}: {}",
+            String::from_utf8_lossy(&bytes)
+        );
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["totalBytes"], 0);
+        assert_eq!(body["truncated"], false);
+        assert_eq!(body["content"], "");
+
+        // Populated file returns full content and supports tail truncation.
+        let log_path = jobs.serial_log_path(&name).unwrap();
+        std::fs::write(&log_path, "0123456789abcdef").unwrap();
+        let response = fetch(&format!("/api/v1/vms/{name}/serial-log?maxBytes=6")).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(body["totalBytes"], 16);
+        assert_eq!(body["truncated"], true);
+        assert_eq!(body["content"], "abcdef");
+
+        // Zero maxBytes is rejected.
+        let response = fetch(&format!("/api/v1/vms/{name}/serial-log?maxBytes=0")).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+        // VM without serial log returns 404.
+        let response = fetch(&format!("/api/v1/vms/{no_log_name}/serial-log")).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+        // Path outside log root returns 409.
+        let response = fetch(&format!("/api/v1/vms/{outside_name}/serial-log")).await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+
+        drop(router);
+        drop(jobs);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    impl CreateVmRequest {
+        fn pipe_manifest(self, jobs: &JobService, serial_log: Option<PathBuf>) -> vm::VmManifest {
+            let mut manifest = self.into_manifest(jobs).unwrap();
+            manifest.serial_log = serial_log;
+            manifest
+        }
     }
 }

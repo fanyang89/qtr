@@ -458,3 +458,198 @@ async fn cancelled_request_keeps_run_gate_until_worker_finishes() {
     drop(jobs);
     std::fs::remove_dir_all(directory).unwrap();
 }
+
+#[tokio::test]
+async fn cleanup_heals_faults_first_and_records_events() {
+    let (directory, jobs, app) = setup();
+    call(&app, "PUT", "/runs/fault-run", Value::Null, StatusCode::OK).await;
+    call(
+        &app,
+        "POST",
+        "/runs/fault-run/resources",
+        clone_request("node.qcow2"),
+        StatusCode::OK,
+    )
+    .await;
+    let ok_fault = jobs
+        .runs
+        .reserve_fault(
+            "fault-run",
+            Some("flt-ok"),
+            "noop",
+            "node",
+            &json!({}),
+            "ok",
+        )
+        .unwrap();
+    let fail_fault = jobs
+        .runs
+        .reserve_fault(
+            "fault-run",
+            Some("flt-fail"),
+            "noop",
+            "node",
+            &json!({}),
+            "fail",
+        )
+        .unwrap();
+    jobs.runs
+        .set_fault_state(&ok_fault.id, "active", None)
+        .unwrap();
+    jobs.runs
+        .set_fault_state(&fail_fault.id, "active", None)
+        .unwrap();
+
+    // Reverse order hits flt-fail first, stops cleanup before deleting node.qcow2.
+    call(
+        &app,
+        "POST",
+        "/runs/fault-run/cleanup",
+        Value::Null,
+        StatusCode::CONFLICT,
+    )
+    .await;
+    assert!(jobs.image_root().join("node.qcow2").exists());
+    let run = call(&app, "GET", "/runs/fault-run", Value::Null, StatusCode::OK).await;
+    assert_eq!(run["state"], "cleaning");
+    assert_eq!(run["faults"][0]["id"], "flt-ok");
+    assert_eq!(run["faults"][0]["state"], "active");
+    assert_eq!(run["faults"][1]["id"], "flt-fail");
+    assert_eq!(run["faults"][1]["state"], "failed");
+
+    // Once the underlying fault can heal, retrying cleanup succeeds and closes the run.
+    jobs.runs.update_fault_handle(&fail_fault.id, "ok").unwrap();
+    let closed = call(
+        &app,
+        "POST",
+        "/runs/fault-run/cleanup",
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(closed["state"], "closed");
+    assert_eq!(closed["faults"][0]["state"], "healed");
+    assert_eq!(closed["faults"][1]["state"], "healed");
+    assert!(!jobs.image_root().join("node.qcow2").exists());
+
+    let events = call(
+        &app,
+        "GET",
+        "/runs/fault-run/events",
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    let kinds = events
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|event| event["kind"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        kinds,
+        vec![
+            "run_created",
+            "resource_ready",
+            "fault_applying",
+            "fault_applying",
+            "cleanup_started",
+            "fault_heal_failed",
+            "cleanup_started",
+            "fault_healed",
+            "fault_healed",
+            "resource_deleted",
+            "run_closed",
+        ]
+    );
+    call(
+        &app,
+        "GET",
+        "/runs/missing-run/events",
+        Value::Null,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+
+    drop(app);
+    drop(jobs);
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[tokio::test]
+async fn run_vm_supports_multi_nic_interfaces_and_rejects_conflict() {
+    if crate::test_support::in_subprocess() {
+        return;
+    }
+    let (directory, jobs, app) = setup();
+    let connection = Connect::open(Some("test:///default")).unwrap();
+    let name = format!("qtr-multinic-{}", Uuid::new_v4());
+    call(&app, "PUT", "/runs/nic-run", Value::Null, StatusCode::OK).await;
+    call(
+        &app,
+        "POST",
+        "/runs/nic-run/resources",
+        clone_request("node.qcow2"),
+        StatusCode::OK,
+    )
+    .await;
+    call(
+        &app,
+        "POST",
+        "/runs/nic-run/resources",
+        json!({
+            "kind": "vm",
+            "request": {
+                "name": name,
+                "resources": {"vcpus": 1, "memoryMib": 128},
+                "disks": [{"imageId": "node.qcow2", "format": "qcow2", "bus": "virtio-blk"}],
+                "networkId": "default",
+                "interfaces": [{"id": "mgmt", "networkId": "default"}],
+                "console": {"graphics": "none", "serialLog": false}
+            }
+        }),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    call(
+        &app,
+        "POST",
+        "/runs/nic-run/resources",
+        json!({
+            "kind": "vm",
+            "request": {
+                "name": name,
+                "resources": {"vcpus": 1, "memoryMib": 128},
+                "disks": [{"imageId": "node.qcow2", "format": "qcow2", "bus": "virtio-blk"}],
+                "interfaces": [
+                    {"id": "mgmt", "networkId": "default", "mac": "52:54:00:12:34:56"},
+                    {"id": "peer", "networkId": "default", "mtu": 1450}
+                ],
+                "console": {"graphics": "none", "serialLog": false}
+            }
+        }),
+        StatusCode::OK,
+    )
+    .await;
+    let domain = Domain::lookup_by_name(&connection, &name).unwrap();
+    let xml = domain
+        .get_xml_desc(virt::sys::VIR_DOMAIN_XML_INACTIVE)
+        .unwrap();
+    assert!(
+        xml.contains("52:54:00:12:34:56"),
+        "missing mac in XML: {xml}"
+    );
+    assert!(xml.contains("size='1450'"), "missing mtu in XML: {xml}");
+    call(
+        &app,
+        "POST",
+        "/runs/nic-run/cleanup",
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert!(Domain::lookup_by_name(&connection, &name).is_err());
+    drop(app);
+    drop(jobs);
+    std::fs::remove_dir_all(directory).unwrap();
+}
