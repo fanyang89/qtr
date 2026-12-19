@@ -46,7 +46,7 @@
     "clsx": "^2.1.1",
     "cmdk": "1.1.1",
     "js-cookie": "^3.0.8",
-    "lucide-react": "^1.89.0",
+    "lucide-react": "^1.91.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-hook-form": "^7.93.0",
