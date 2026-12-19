@@ -553,6 +553,8 @@ async fn cleanup_heals_faults_first_and_records_events() {
             "resource_ready",
             "fault_applying",
             "fault_applying",
+            "fault_active",
+            "fault_active",
             "cleanup_started",
             "fault_heal_failed",
             "cleanup_started",
@@ -649,6 +651,192 @@ async fn run_vm_supports_multi_nic_interfaces_and_rejects_conflict() {
     )
     .await;
     assert!(Domain::lookup_by_name(&connection, &name).is_err());
+    drop(app);
+    drop(jobs);
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[tokio::test]
+async fn fault_endpoints_validate_inputs_check_capabilities_and_heal() {
+    let (directory, jobs, app) = setup();
+    call(
+        &app,
+        "GET",
+        "/runs/missing/faults",
+        Value::Null,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    call(&app, "PUT", "/runs/flt-run", Value::Null, StatusCode::OK).await;
+    let empty = call(
+        &app,
+        "GET",
+        "/runs/flt-run/faults",
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(empty.as_array().unwrap().len(), 0);
+
+    // Validation rejects overlapping partition groups and empty netem specs.
+    call(
+        &app,
+        "POST",
+        "/runs/flt-run/faults",
+        json!({
+            "kind": "networkPartition",
+            "from": ["n1"],
+            "to": ["n1"],
+            "direction": "both"
+        }),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    call(
+        &app,
+        "POST",
+        "/runs/flt-run/faults",
+        json!({
+            "kind": "networkNetem",
+            "vm": "n1"
+        }),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    // Unowned VM returns 400.
+    call(
+        &app,
+        "POST",
+        "/runs/flt-run/faults",
+        json!({
+            "kind": "networkLink",
+            "vm": "foreign-vm"
+        }),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+
+    // Missing CAP_NET_ADMIN returns 403 and leaves no orphan fault rows.
+    if !crate::fault::network::process_has_cap_net_admin() {
+        call(
+            &app,
+            "POST",
+            "/runs/flt-run/faults",
+            json!({
+                "kind": "networkPartition",
+                "from": ["n1"],
+                "to": ["n2"],
+                "direction": "oneWay",
+                "protocol": "tcp",
+                "ports": [2380]
+            }),
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+        call(
+            &app,
+            "POST",
+            "/runs/flt-run/faults",
+            json!({
+                "kind": "networkNetem",
+                "vm": "n1",
+                "delayMs": 25
+            }),
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+        let faults = call(
+            &app,
+            "GET",
+            "/runs/flt-run/faults",
+            Value::Null,
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(faults.as_array().unwrap().len(), 0);
+    }
+
+    // Individual heal, idempotent repeat heal, observe, and heal-all.
+    let f1 = jobs
+        .runs
+        .reserve_fault("flt-run", Some("flt-1"), "noop", "n1", &json!({}), "ok")
+        .unwrap();
+    let f2 = jobs
+        .runs
+        .reserve_fault("flt-run", Some("flt-2"), "noop", "n2", &json!({}), "fail")
+        .unwrap();
+    jobs.runs.set_fault_state(&f1.id, "active", None).unwrap();
+    jobs.runs.set_fault_state(&f2.id, "active", None).unwrap();
+
+    let obs = call(
+        &app,
+        "GET",
+        "/runs/flt-run/faults/flt-1/observe",
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(obs["activeOnHost"], true);
+
+    let healed = call(
+        &app,
+        "POST",
+        "/runs/flt-run/faults/flt-1/heal",
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(healed["state"], "healed");
+    // Repeat heal is a no-op returning 200.
+    let healed_again = call(
+        &app,
+        "POST",
+        "/runs/flt-run/faults/flt-1/heal",
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(healed_again["state"], "healed");
+
+    // heal-all returns 409 when flt-2 fails to heal, then succeeds once unblocked.
+    call(
+        &app,
+        "POST",
+        "/runs/flt-run/faults/heal-all",
+        Value::Null,
+        StatusCode::CONFLICT,
+    )
+    .await;
+    jobs.runs.update_fault_handle(&f2.id, "ok").unwrap();
+    let all = call(
+        &app,
+        "POST",
+        "/runs/flt-run/faults/heal-all",
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(all[0]["state"], "healed");
+    assert_eq!(all[1]["state"], "healed");
+
+    // Closed runs reject new fault injection with 409.
+    call(
+        &app,
+        "POST",
+        "/runs/flt-run/cleanup",
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    call(
+        &app,
+        "POST",
+        "/runs/flt-run/faults",
+        json!({ "kind": "networkLink", "vm": "n1" }),
+        StatusCode::CONFLICT,
+    )
+    .await;
+
     drop(app);
     drop(jobs);
     std::fs::remove_dir_all(directory).unwrap();

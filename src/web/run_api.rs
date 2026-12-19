@@ -90,6 +90,125 @@ pub(super) async fn list_run_events(
     .await
 }
 
+#[utoipa::path(get, path = "/runs/{id}/faults", tag = "faults", security(("bearerAuth" = [])),
+    params(("id" = String, Path)),
+    responses((status = OK, body = [runs::RunFault]), (status = NOT_FOUND, body = ProblemDetails),
+        (status = UNAUTHORIZED, body = ProblemDetails), (status = INTERNAL_SERVER_ERROR, body = ProblemDetails)))]
+pub(super) async fn list_run_faults(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> AppResult<Json<Vec<runs::RunFault>>> {
+    locked(job_service(&state)?, move |jobs| {
+        let run = jobs.runs.get(&id)?.ok_or(AppError::NotFound)?;
+        Ok(Json(run.faults))
+    })
+    .await
+}
+
+#[utoipa::path(post, path = "/runs/{id}/faults", tag = "faults", security(("bearerAuth" = [])),
+    params(("id" = String, Path)), request_body = crate::fault::InjectFaultRequest,
+    responses((status = CREATED, body = runs::RunFault), (status = BAD_REQUEST, body = ProblemDetails),
+        (status = FORBIDDEN, body = ProblemDetails), (status = NOT_FOUND, body = ProblemDetails),
+        (status = UNAUTHORIZED, body = ProblemDetails), (status = CONFLICT, body = ProblemDetails),
+        (status = INTERNAL_SERVER_ERROR, body = ProblemDetails)))]
+pub(super) async fn inject_fault(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    request: std::result::Result<Json<crate::fault::InjectFaultRequest>, JsonRejection>,
+) -> AppResult<(StatusCode, Json<runs::RunFault>)> {
+    let request = api_json(request)?;
+    let uri = state.connect_uri.clone();
+    let fault = locked(job_service(&state)?, move |jobs| {
+        jobs.with_resource_lock(|| Ok(crate::fault::apply_fault(&uri, &jobs.runs, &id, request)?))
+    })
+    .await?;
+    Ok((StatusCode::CREATED, Json(fault)))
+}
+
+#[utoipa::path(get, path = "/runs/{id}/faults/{faultId}/observe", tag = "faults", security(("bearerAuth" = [])),
+    params(("id" = String, Path), ("faultId" = String, Path)),
+    responses((status = OK, body = crate::fault::FaultObservation), (status = FORBIDDEN, body = ProblemDetails),
+        (status = NOT_FOUND, body = ProblemDetails), (status = UNAUTHORIZED, body = ProblemDetails),
+        (status = CONFLICT, body = ProblemDetails), (status = INTERNAL_SERVER_ERROR, body = ProblemDetails)))]
+pub(super) async fn observe_run_fault(
+    State(state): State<AppState>,
+    Path((id, fault_id)): Path<(String, String)>,
+) -> AppResult<Json<crate::fault::FaultObservation>> {
+    let uri = state.connect_uri.clone();
+    locked(job_service(&state)?, move |jobs| {
+        let fault = jobs
+            .runs
+            .get_fault(&id, &fault_id)?
+            .ok_or(AppError::NotFound)?;
+        Ok(Json(crate::fault::observe_fault(&uri, &fault)?))
+    })
+    .await
+}
+
+#[utoipa::path(post, path = "/runs/{id}/faults/{faultId}/heal", tag = "faults", security(("bearerAuth" = [])),
+    params(("id" = String, Path), ("faultId" = String, Path)),
+    responses((status = OK, body = runs::RunFault), (status = NOT_FOUND, body = ProblemDetails),
+        (status = UNAUTHORIZED, body = ProblemDetails), (status = CONFLICT, body = ProblemDetails),
+        (status = INTERNAL_SERVER_ERROR, body = ProblemDetails)))]
+pub(super) async fn heal_run_fault(
+    State(state): State<AppState>,
+    Path((id, fault_id)): Path<(String, String)>,
+) -> AppResult<Json<runs::RunFault>> {
+    let uri = state.connect_uri.clone();
+    locked(job_service(&state)?, move |jobs| {
+        let fault = jobs
+            .runs
+            .get_fault(&id, &fault_id)?
+            .ok_or(AppError::NotFound)?;
+        if fault.state == "healed" {
+            return Ok(Json(fault));
+        }
+        Ok(Json(heal_one_fault(&jobs, &uri, &fault)?))
+    })
+    .await
+}
+
+#[utoipa::path(post, path = "/runs/{id}/faults/heal-all", tag = "faults", security(("bearerAuth" = [])),
+    params(("id" = String, Path)),
+    responses((status = OK, body = [runs::RunFault]), (status = NOT_FOUND, body = ProblemDetails),
+        (status = UNAUTHORIZED, body = ProblemDetails), (status = CONFLICT, body = ProblemDetails),
+        (status = INTERNAL_SERVER_ERROR, body = ProblemDetails)))]
+pub(super) async fn heal_all_run_faults(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> AppResult<Json<Vec<runs::RunFault>>> {
+    let uri = state.connect_uri.clone();
+    locked(job_service(&state)?, move |jobs| {
+        jobs.runs.get(&id)?.ok_or(AppError::NotFound)?;
+        for fault in jobs.runs.list_unhealed_faults(&id)? {
+            heal_one_fault(&jobs, &uri, &fault)?;
+        }
+        let run = jobs.runs.get(&id)?.ok_or(AppError::NotFound)?;
+        Ok(Json(run.faults))
+    })
+    .await
+}
+
+fn heal_one_fault(
+    jobs: &JobService,
+    uri: &str,
+    fault: &runs::RunFault,
+) -> AppResult<runs::RunFault> {
+    jobs.runs.set_fault_state(&fault.id, "healing", None)?;
+    match jobs.with_resource_lock(|| crate::fault::heal_fault(uri, fault)) {
+        Ok(()) => Ok(jobs.runs.set_fault_state(&fault.id, "healed", None)?),
+        Err(error) => {
+            let message = error.to_string();
+            jobs.runs
+                .set_fault_state(&fault.id, "failed", Some(&message))?;
+            Err(AppError::Conflict(format!(
+                "failed to heal fault {}: {message}",
+                fault.id
+            )))
+        }
+    }
+}
+
 fn owned_domain(uri: &str, resource: &RunResource) -> AppResult<Option<Domain>> {
     let connection = Connect::open(Some(uri)).map_err(|e| AppError::Internal(e.into()))?;
     match Domain::lookup_by_name(&connection, &resource.id) {
@@ -283,21 +402,7 @@ pub(super) async fn cleanup_run(
         jobs.runs.run_state(&id, "cleaning")?;
         // Heal active host-side faults in reverse creation order before tearing down resources.
         for fault in jobs.runs.list_unhealed_faults(&id)? {
-            jobs.runs.set_fault_state(&fault.id, "healing", None)?;
-            match crate::fault::heal_fault(&fault) {
-                Ok(()) => {
-                    jobs.runs.set_fault_state(&fault.id, "healed", None)?;
-                }
-                Err(error) => {
-                    let message = error.to_string();
-                    jobs.runs
-                        .set_fault_state(&fault.id, "failed", Some(&message))?;
-                    return Err(AppError::Conflict(format!(
-                        "failed to heal fault {}: {message}",
-                        fault.id
-                    )));
-                }
-            }
+            heal_one_fault(&jobs, &uri, &fault)?;
         }
         let mut resources = run
             .resources
