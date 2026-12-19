@@ -68,6 +68,7 @@ installing a new version.
 | Guide | Description |
 | --- | --- |
 | [Documentation index](docs/README.md) | All user and operator guides |
+| [Roadmap](ROADMAP.md) | Direction, layered architecture, module boundaries, and phased milestones |
 | [Getting started](docs/getting-started.md) | Fedora dependencies, libvirt access, and local development |
 | [Web UI and API](docs/web-api.md) | Authentication, managed resources, server state, and OpenAPI |
 | [VM configuration](docs/vm-configuration.md) | Declarative schema, lifecycle, disks, networking, and guest operations |

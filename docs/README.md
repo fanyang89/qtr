@@ -2,6 +2,7 @@
 
 ## Start Here
 
+- [Roadmap](../ROADMAP.md): project direction, architecture boundaries, and phased milestones.
 - [Getting started](getting-started.md): prepare a Fedora host and run qtr locally.
 - [Web UI and API](web-api.md): operate the authenticated server and managed resources.
 - [VM configuration](vm-configuration.md): define and manage virtual machines with YAML and the CLI.
