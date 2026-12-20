@@ -73,7 +73,9 @@ Each run response includes a `faults` array tracking host-side fault records
 (`id`, `kind`, `target`, `state`, `spec`, optional `error`, `createdAtMs`, and
 optional `healedAtMs`). Internal rollback handles are omitted from API
 responses. See [host-side fault injection](fault-injection.md) for injecting,
-observing, and healing network faults. Network and block faults applied outside qtr must
+observing, and healing network and [block faults](fault-injection.md#block-io-faults).
+Set `blockFaults: true` on each eligible disk at managed VM creation time.
+Network and block faults applied outside qtr must
 be reversed separately.
 
 The `qtr run` CLI wraps these endpoints using `--api-url` (`QTR_API_URL`) and

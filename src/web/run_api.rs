@@ -119,7 +119,15 @@ pub(super) async fn inject_fault(
     let request = api_json(request)?;
     let uri = state.connect_uri.clone();
     let fault = locked(job_service(&state)?, move |jobs| {
-        jobs.with_resource_lock(|| Ok(crate::fault::apply_fault(&uri, &jobs.runs, &id, request)?))
+        jobs.with_resource_lock(|| {
+            Ok(crate::fault::apply_fault(
+                &uri,
+                &jobs.runs,
+                jobs.image_root(),
+                &id,
+                request,
+            )?)
+        })
     })
     .await?;
     Ok((StatusCode::CREATED, Json(fault)))
@@ -198,7 +206,7 @@ fn heal_one_fault(
     match jobs.with_resource_lock(|| crate::fault::heal_fault(uri, fault)) {
         Ok(()) => Ok(jobs.runs.set_fault_state(&fault.id, "healed", None)?),
         Err(error) => {
-            let message = error.to_string();
+            let message = format!("{error:#}");
             jobs.runs
                 .set_fault_state(&fault.id, "failed", Some(&message))?;
             Err(AppError::Conflict(format!(
@@ -347,8 +355,36 @@ pub(super) async fn create_resource(
                     }
                 }
             }
-            RunCreateRequest::Vm { request } => {
+            RunCreateRequest::Vm { mut request } => {
                 jobs.with_resource_lock(|| -> AppResult<()> {
+                    let mut slices = Vec::new();
+                    for (index, disk) in request.disks.iter_mut().enumerate() {
+                        if disk.block_faults.take() != Some(true) {
+                            continue;
+                        }
+                        if disk.format != crate::config::DiskFormat::Raw
+                            || disk.bus != vm::VmDiskBus::VirtioBlk
+                        {
+                            return Err(AppError::BadRequest(anyhow::anyhow!(
+                                "blockFaults requires raw virtio-blk"
+                            )));
+                        }
+                        let image = crate::fault::block::owned(
+                            &jobs.runs.get(&id)?.ok_or(AppError::NotFound)?,
+                            "image",
+                            &disk.image_id,
+                        )
+                        .map_err(conflict)?;
+                        if !runs::check_file(jobs.image_root(), &image).map_err(conflict)? {
+                            return Err(AppError::Conflict("missing managed clone".into()));
+                        }
+                        slices.push((
+                            index,
+                            std::fs::metadata(jobs.image_root().join(&image.id))
+                                .context("stat raw clone")?
+                                .len(),
+                        ));
+                    }
                     let image_ids = request
                         .disks
                         .iter()
@@ -367,7 +403,7 @@ pub(super) async fn create_resource(
                             )));
                         }
                     }
-                    vm::define_new_by_manifest(&uri, manifest, &resource.token)?;
+                    vm::define_managed(&uri, manifest, &resource.token, &slices)?;
                     Ok(())
                 })?;
             }
