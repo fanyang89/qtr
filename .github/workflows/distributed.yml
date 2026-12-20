@@ -1,0 +1,23 @@
+name: Distributed KVM acceptance
+on: workflow_dispatch
+permissions:
+  contents: read
+concurrency: distributed-kvm
+jobs:
+  acceptance:
+    if: github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, linux, x64, qtr-lab]
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: task e2e:p0
+      # Serial output and workload history are private to the test host.
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: distributed-verdicts-${{ github.run_attempt }}
+          path: .tmp/distributed/*/*/verdict.json
+          include-hidden-files: true
+          retention-days: 7

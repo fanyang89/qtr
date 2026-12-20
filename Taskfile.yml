@@ -37,6 +37,7 @@ tasks:
       - pnpm -C web test
       - task: e2e:cloud-vm:test
       - task: e2e:jepsen:test
+      - python3 -m unittest discover -s e2e/distributed
 
   lint:
     desc: Run Rust and web linters
@@ -75,6 +76,30 @@ tasks:
     desc: Test the cloud guest harness without KVM or downloads
     cmds:
       - python3 -m unittest discover -s e2e/cloud-vm -p 'test_*.py'
+
+  e2e:raft-network:
+    desc: Partition the elected etcd leader on three KVM guests
+    cmds:
+      - cargo build
+      - timeout -k 120s 15m python3 e2e/distributed/run.py raft
+
+  e2e:mysql-replication:
+    desc: Interrupt MySQL GTID replication on KVM
+    cmds:
+      - cargo build
+      - timeout -k 120s 15m python3 e2e/distributed/run.py mysql
+
+  e2e:raft-block:
+    desc: Run three independent etcd WAL disk experiments on KVM
+    cmds:
+      - cargo build
+      - timeout -k 120s 45m python3 e2e/distributed/run.py writeLatency writeEio flushStall
+
+  e2e:p0:
+    desc: Run the five database trials twice on a trusted KVM host
+    cmds:
+      - for: ['first', 'second']
+        cmd: task e2e:raft-network e2e:mysql-replication e2e:raft-block
 
   e2e:network-faults:
     desc: Exercise managed network faults on three local KVM guests (requires sudo -n)

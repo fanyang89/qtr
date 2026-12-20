@@ -15,6 +15,7 @@ All endpoints are authenticated and relative to `/api/v1`:
 | `GET` | `/runs` | List runs and their resource and fault records |
 | `GET` | `/runs/{id}` | Inspect one run |
 | `GET` | `/runs/{id}/events` | List the append-only millisecond timeline for one run |
+| `GET` | `/runs/{id}/evidence` | Collect a [private infrastructure snapshot](evidence.md), including after cleanup |
 | `POST` | `/runs/{id}/resources` | Record intent and create/recover one resource |
 | `POST` | `/runs/{id}/cleanup` | Check fault records, forcibly stop owned VMs, and remove owned resources |
 
@@ -88,7 +89,9 @@ qtr run create my-run
 qtr run list
 qtr run show my-run
 qtr run events my-run
+qtr run collect my-run --output evidence
 qtr run cleanup my-run
+qtr run collect my-run --output evidence
 ```
 
 A resource response contains `kind` (`image`, `media`, or `vm`), `id`, and

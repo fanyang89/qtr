@@ -157,9 +157,12 @@ class Lab:
             self.server.terminate()
             self.server.wait(timeout=15)
 
+    def server_prefix(self):
+        return ADMIN
+
     def restart(self, admin=True):
         self.stop()
-        args = (ADMIN if admin else []) + [
+        args = (self.server_prefix() if admin else []) + [
             "env",
             f"PATH={self.bin}:/usr/sbin:/usr/bin:/sbin:/bin",
             str(ROOT / "target/debug/qtr"),
@@ -185,7 +188,10 @@ class Lab:
         until(lambda: self.api("GET", "/runs") is not None, 10)
         self.record("server", admin=admin, pid=self.server.pid)
 
-    def provision(self, image):
+    def extra_disks(self, run, node):
+        return []
+
+    def provision(self, image, *, groups=None, user_options=None, memory=1024):
         self.restart()
         f = self.fixture
         command(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(f.key)])
@@ -196,6 +202,7 @@ class Lab:
                 "users": [
                     {
                         "name": "qtr",
+                        **(user_options or {}),
                         "shell": "/bin/bash",
                         "lock_passwd": True,
                         "ssh_authorized_keys": [
@@ -206,7 +213,10 @@ class Lab:
                 "ssh_pwauth": False,
             }
         )
-        for run, nodes in [(self.prefix, (self.a, self.b)), (self.other, (self.c,))]:
+        for run, nodes in groups or [
+            (self.prefix, (self.a, self.b)),
+            (self.other, (self.c,)),
+        ]:
             self.runs.append(run)
             self.api("PUT", f"/runs/{run}")
             for node in nodes:
@@ -241,13 +251,14 @@ class Lab:
                         "kind": "vm",
                         "request": {
                             "name": node,
-                            "resources": {"vcpus": 1, "memoryMib": 1024},
+                            "resources": {"vcpus": 1, "memoryMib": memory},
                             "disks": [
                                 {
                                     "imageId": disk,
                                     "format": "qcow2",
                                     "bus": "virtio-blk",
-                                }
+                                },
+                                *self.extra_disks(run, node),
                             ],
                             "networkId": "default",
                             "cdroms": [{"id": "cloud-init", "mediaId": seed}],
@@ -290,6 +301,11 @@ class Lab:
                 leases=command(VIRSH + ["domifaddr", node]),
             )
             raise
+        self.record("ready", vm=node, ip=self.address[node], boot=boot)
+        self.prepare_peer(node)
+        return boot
+
+    def prepare_peer(self, node):
         nic = json.loads(self.ssh(node, "ip -j -6 addr show scope link"))[0]
         self.peer[node] = (nic["ifname"], nic["addr_info"][0]["local"])
         source = Path(__file__).with_name("peer.py").read_text()
@@ -298,8 +314,6 @@ class Lab:
             f"rm -f received\nnohup python3 -c {shlex.quote(source)} >peer.log 2>&1 </dev/null &",
         )
         until(lambda: self.ssh(node, "test -f received && echo ready"), 10)
-        self.record("ready", vm=node, ip=self.address[node], boot=boot)
-        return boot
 
     def inject(self, kind, run=None, **args):
         route = f"/runs/{run or self.prefix}/faults"
