@@ -60,6 +60,12 @@ tasks:
     cmds:
       - ./e2e/libvirt/run-container.sh
 
+  e2e:block-fault:
+    desc: Run a real Linux Guest block fault experiment on qemu:///session
+    cmds:
+      - cargo build --locked
+      - python3 e2e/block-fault/run.py
+
   e2e:cloud-vm:
     desc: Run a real cloud guest against a dedicated local qtr API (requires QTR_* environment)
     cmds:

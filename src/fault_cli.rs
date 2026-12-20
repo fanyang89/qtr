@@ -102,89 +102,112 @@ pub fn run(args: FaultArgs) -> Result<()> {
                 print_faults(&faults);
             }
         }
-        FaultCommand::Net { command } => {
-            let (run, request) = match command {
-                FaultNetCommand::LinkDown {
+        cmd @ (FaultCommand::Net { .. } | FaultCommand::Block { .. }) => {
+            let (run, request) = match cmd {
+                FaultCommand::Block {
                     run,
                     vm,
-                    interface,
+                    image,
                     id,
-                } => {
-                    runs::validate_run_id(&run)?;
-                    if let Some(id) = id.as_deref() {
-                        runs::validate_run_id(id)?;
-                    }
-                    (run, InjectFaultRequest::NetworkLink { id, vm, interface })
-                }
-                FaultNetCommand::Partition {
-                    run,
-                    from,
-                    to,
-                    direction,
-                    interface,
-                    protocol,
-                    ports,
-                    id,
-                } => {
-                    runs::validate_run_id(&run)?;
-                    if let Some(id) = id.as_deref() {
-                        runs::validate_run_id(id)?;
-                    }
-                    let direction = match direction {
-                        FaultPartitionDirectionArg::OneWay => PartitionDirection::OneWay,
-                        FaultPartitionDirectionArg::Both => PartitionDirection::Both,
-                    };
-                    let protocol = protocol.map(|p| match p {
-                        FaultNetworkProtocolArg::Tcp => NetworkProtocol::Tcp,
-                        FaultNetworkProtocolArg::Udp => NetworkProtocol::Udp,
-                        FaultNetworkProtocolArg::Icmp => NetworkProtocol::Icmp,
-                    });
-                    (
-                        run,
-                        InjectFaultRequest::NetworkPartition {
-                            id,
-                            from,
-                            to,
-                            direction,
-                            interface,
-                            protocol,
-                            ports,
-                        },
-                    )
-                }
-                FaultNetCommand::Netem {
-                    run,
-                    vm,
-                    interface,
+                    mode,
                     delay_ms,
-                    jitter_ms,
-                    loss_percent,
-                    corrupt_percent,
-                    duplicate_percent,
-                    reorder_percent,
-                    rate_kbit,
-                    id,
                 } => {
                     runs::validate_run_id(&run)?;
-                    if let Some(id) = id.as_deref() {
-                        runs::validate_run_id(id)?;
-                    }
                     (
                         run,
-                        InjectFaultRequest::NetworkNetem {
-                            id,
+                        InjectFaultRequest::Block {
                             vm,
-                            interface,
+                            image_id: image,
+                            id,
+                            mode,
                             delay_ms,
-                            jitter_ms,
-                            loss_percent,
-                            corrupt_percent,
-                            duplicate_percent,
-                            reorder_percent,
-                            rate_kbit,
                         },
                     )
                 }
+                FaultCommand::Net { command } => match command {
+                    FaultNetCommand::LinkDown {
+                        run,
+                        vm,
+                        interface,
+                        id,
+                    } => {
+                        runs::validate_run_id(&run)?;
+                        if let Some(id) = id.as_deref() {
+                            runs::validate_run_id(id)?;
+                        }
+                        (run, InjectFaultRequest::NetworkLink { id, vm, interface })
+                    }
+                    FaultNetCommand::Partition {
+                        run,
+                        from,
+                        to,
+                        direction,
+                        interface,
+                        protocol,
+                        ports,
+                        id,
+                    } => {
+                        runs::validate_run_id(&run)?;
+                        if let Some(id) = id.as_deref() {
+                            runs::validate_run_id(id)?;
+                        }
+                        let direction = match direction {
+                            FaultPartitionDirectionArg::OneWay => PartitionDirection::OneWay,
+                            FaultPartitionDirectionArg::Both => PartitionDirection::Both,
+                        };
+                        let protocol = protocol.map(|p| match p {
+                            FaultNetworkProtocolArg::Tcp => NetworkProtocol::Tcp,
+                            FaultNetworkProtocolArg::Udp => NetworkProtocol::Udp,
+                            FaultNetworkProtocolArg::Icmp => NetworkProtocol::Icmp,
+                        });
+                        (
+                            run,
+                            InjectFaultRequest::NetworkPartition {
+                                id,
+                                from,
+                                to,
+                                direction,
+                                interface,
+                                protocol,
+                                ports,
+                            },
+                        )
+                    }
+                    FaultNetCommand::Netem {
+                        run,
+                        vm,
+                        interface,
+                        delay_ms,
+                        jitter_ms,
+                        loss_percent,
+                        corrupt_percent,
+                        duplicate_percent,
+                        reorder_percent,
+                        rate_kbit,
+                        id,
+                    } => {
+                        runs::validate_run_id(&run)?;
+                        if let Some(id) = id.as_deref() {
+                            runs::validate_run_id(id)?;
+                        }
+                        (
+                            run,
+                            InjectFaultRequest::NetworkNetem {
+                                id,
+                                vm,
+                                interface,
+                                delay_ms,
+                                jitter_ms,
+                                loss_percent,
+                                corrupt_percent,
+                                duplicate_percent,
+                                reorder_percent,
+                                rate_kbit,
+                            },
+                        )
+                    }
+                },
+                _ => unreachable!(),
             };
             let body = serde_json::to_value(request)?;
             let raw = client.request_json_with_body(

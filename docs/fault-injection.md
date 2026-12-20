@@ -1,6 +1,6 @@
 # Host-Side Fault Injection
 
-`qtr` injects, observes, and heals network faults on the host side of a
+`qtr` injects, observes, and heals network and block faults on the host side of a
 [server-managed run](managed-runs.md) so control and recovery remain independent
 when a guest hangs, panics, or loses connectivity.
 
@@ -103,3 +103,137 @@ qtr fault heal-all --run my-run
 Pass `--json` for machine-readable output. Connection settings match `qtr run`
 (`--api-url` / `QTR_API_URL`, `--token` / `QTR_API_TOKEN`, `--token-file` /
 `QTR_API_TOKEN_FILE`).
+
+## Block I/O faults
+
+Use an **expendable data disk**. A guest can lose data or remount a filesystem
+read-only after an error. Healing restores the host I/O path; it cannot undo
+guest-side damage. Keep the OS and control channel on separate devices.
+
+### Prerequisites
+
+Use local Linux `qemu:///session` for the whole suite. The server needs
+libvirt QEMU monitor access and permission to inspect the QEMU process's
+`/proc/<tid>/fd`. The native modes also accept `qemu:///system` when both
+permissions are available. The worker modes (`flushError`, `volatileCache`,
+`powerLoss`) require session QEMU under the server UID in the same network
+namespace. Only the session configuration has been tested, with QEMU 11.1.3
+and libvirt 12.6.0. The server checks the live graph, including `query-block`
+children and the virtio PCI alias. Older versions may lack those fields,
+`delay-ns`, or support for switching a raw child. Worker modes require
+blkdebug child permissions and a multi-node `blockdev-reopen`. QEMU holds
+the original file's write lock through a guard node while the guest uses
+the worker. This excludes other writers that honor QEMU image locking.
+
+Create a raw clone through `POST /api/v1/runs/{id}/resources` using a raw
+base and a filesystem supporting reflinks:
+
+```json
+{"kind":"imageClone","sourceImageId":"blank.raw","request":{"id":"n1-wal.raw"}}
+```
+
+Include this entry in the managed VM request's `disks`, then start the VM:
+
+```json
+{"imageId":"n1-wal.raw","format":"raw","bus":"virtio-blk","blockFaults":true}
+```
+
+The opt-in sets error reporting and a full-size storage slice, retaining a
+raw parent in QEMU. Other disks keep their usual XML and I/O path. The VM and
+clone must belong to this run. Shared, read-only, replaced and ambiguous
+targets are rejected. Avoid external VM changes during an experiment.
+Choose capacity before defining the VM. qtr rejects resizing disks with
+fixed storage slices, including offline expansion. External image resizing
+leaves the slice at its original size and prevents injection.
+
+### Injection and observation
+
+Use `POST /api/v1/runs/{id}/faults`, for example:
+
+```json
+{"kind":"block","vm":"n1","imageId":"n1-wal.raw","mode":"writeLatency","delayMs":200}
+```
+
+| CLI mode | REST `mode` | Behavior until heal |
+| --- | --- | --- |
+| `read-eio`, `write-eio` | `readEio`, `writeEio` | Fail matching requests with EIO |
+| `read-latency`, `write-latency` | `readLatency`, `writeLatency` | Delay matching I/O by `delayMs` |
+| `flush-error` | `flushError` | Fail flush requests with EIO |
+| `flush-stall` | `flushStall` | Delay each flush by `delayMs` |
+| `volatile-cache` | `volatileCache` | Buffer writes until flush, heal or simulated loss |
+| `power-loss` | `powerLoss` | Cut power to an active cache by ID; subsequent I/O fails |
+
+Only latency and stall accept `delayMs` (required, 1–5000). Values apply per
+block request. Guest caching, merging and splitting can change application
+latency. To test flush, write first, then call `fsync` on the same device.
+
+```bash
+target=(--run demo --vm n1 --image n1-wal.raw)
+qtr fault block write-latency "${target[@]}" --delay-ms 200 --id slow
+qtr fault observe --run demo slow
+qtr fault heal --run demo slow
+qtr fault block flush-error "${target[@]}" --id flush
+qtr fault heal --run demo flush
+```
+
+One unhealed fault per disk. `activeOnHost` checks the actual attachment.
+Native blkdebug has no per-rule hit count here; verify effects with the
+workload. On apply errors inspect `qtr fault list --run demo` and heal any
+failed records before retrying. Cleanup heals in reverse order. If a worker
+dies, live recovery may fail with 409. Stop the disposable VM and retry
+cleanup. A VM stop removes runtime filters; they are not reapplied on boot.
+
+### Disk power loss
+
+```bash
+qtr fault block volatile-cache "${target[@]}" --id cache1
+# Write A, flush, then overwrite A without flushing. Check dirtySectors.
+qtr fault observe --run demo cache1
+qtr fault block power-loss "${target[@]}" --id cache1
+qtr fault observe --run demo cache1
+qtr fault heal --run demo cache1
+# Read A with direct I/O. Finish by explicitly releasing the run.
+qtr run cleanup demo
+```
+
+`powerLoss` requires `id` of the active cache with the same VM and image.
+It records intent and outcome in run events and returns the existing fault.
+Repeating it preserves the original `lostSectors` and records at most one
+request and one completion per cache ID. If recording the outcome fails,
+retry with the same ID before healing. The VM keeps running.
+Use direct I/O to avoid guest page-cache hits and quiesce the workload at
+the desired boundary. This models **disk** power loss at the worker's
+serialized request boundary. It does not simulate CPU reset, torn sectors
+or an interrupted physical flush.
+
+The local worker overlays up to 64 MiB of dirty 512-byte sectors in memory
+(overflow returns EIO). It commits dirty sectors and calls `sync_data` on
+flush. If a write or sync fails during commit, `persistenceUncertain` is
+true: the clone may already contain some new data. The worker retains all
+pending sectors and rejects `powerLoss` until a complete flush succeeds.
+Discard that trial. Normal heal retries the commit. Power loss discards pending writes before
+heal; previously successful flushes survive. The boundary includes all
+flushes reaching the worker, including QEMU-generated ones. No FUA, discard
+or write-zeroes extensions are advertised by the single-connection NBD
+worker. Observe `dirtySectors`, `flushRequests` and `lostSectors`. The worker
+can survive a qtr server process restart. Killing the entire service cgroup
+can also kill the worker and lose pending writes.
+
+### Why two paths?
+
+`python3 e2e/block-fault/qmp_probe.py` exercises a disposable QEMU graph.
+QEMU rejected in-place `inject-error` edits. Switching the raw `file`
+child to a new blkdebug node and back worked for reads, writes and bounded
+flush stalls. With a real dirty guest disk, persistent flush errors blocked
+the switch back (`Error flushing drive: Input/output error`). The local
+worker can clear that error over an independent control socket before QMP
+reopens the disk. It also implements the volatile write boundary missing
+from blkdebug.
+
+Run `task e2e:block-fault` on x86-64 Linux with KVM, session libvirt, `qemu-io`,
+reflink-capable checkout, GCC, glibc, cpio and a readable running kernel
+under `/boot` with built-in virtio PCI/block, serial and devtmpfs support.
+The harness creates a temporary session network for provisioning, removes
+the NIC and boots a serial probe from an initramfs. It checks two disks,
+server restart, repeated heal, 50 loss cycles, replacement conflicts and
+cleanup retry. Expected negative tests log HTTP 409.

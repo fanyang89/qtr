@@ -930,7 +930,7 @@ impl JobService {
         &self,
         id: &str,
         size_bytes: u64,
-        active_vm_user: F,
+        resize_blocker: F,
     ) -> Result<ImageResizeOutcome>
     where
         F: FnOnce(&Path) -> Result<Option<String>>,
@@ -960,10 +960,8 @@ impl JobService {
                 "image is the backing image for managed overlay {dependent_id}"
             )));
         }
-        if let Some(vm_name) = active_vm_user(&path)? {
-            return Ok(ImageResizeOutcome::InUse(format!(
-                "image is attached to active VM {vm_name}"
-            )));
+        if let Some(reason) = resize_blocker(&path)? {
+            return Ok(ImageResizeOutcome::InUse(reason));
         }
         let image = image_from_path(id, &path)?;
         let (Some(format), Some(current_size)) = (image.format, image.virtual_size_bytes) else {

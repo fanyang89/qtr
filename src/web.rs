@@ -282,6 +282,9 @@ struct CreateVmResources {
 #[derive(Deserialize, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CreateVmDisk {
+    /// Prepare a managed raw virtio-blk clone for live block faults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    block_faults: Option<bool>,
     image_id: String,
     format: crate::config::DiskFormat,
     #[serde(default)]
@@ -540,6 +543,9 @@ impl CreateVmRequest {
             .disks
             .into_iter()
             .map(|disk| {
+                if disk.block_faults == Some(true) {
+                    anyhow::bail!("blockFaults requires a managed run");
+                }
                 let image = jobs.inspect_image(&disk.image_id)?;
                 let format = image
                     .format
@@ -1855,7 +1861,7 @@ async fn resize_image(
     let resize_jobs = jobs.clone();
     let outcome = run_job_store(move || {
         resize_jobs.resize_image(&id, request.size_bytes, |path| {
-            vm::active_domain_using_image(&connect_uri, path)
+            vm::image_resize_blocker(&connect_uri, path, request.size_bytes)
         })
     })
     .await?;

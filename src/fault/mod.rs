@@ -1,4 +1,5 @@
 //! Host-side fault injection, observation, and healing dispatch.
+pub mod block;
 pub mod network;
 
 use anyhow::{Result, bail};
@@ -36,6 +37,18 @@ impl NetworkProtocol {
 #[derive(Clone, Debug, Deserialize, Serialize, utoipa::ToSchema)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum InjectFaultRequest {
+    /// Target a managed raw virtio-blk clone prepared with blockFaults.
+    #[serde(rename_all = "camelCase")]
+    Block {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        vm: String,
+        image_id: String,
+        mode: block::Mode,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schema(minimum = 1, maximum = 5000)]
+        delay_ms: Option<u32>,
+    },
     /// Disconnect the virtual NIC link via libvirt (zero extra privileges).
     NetworkLink {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -130,6 +143,7 @@ impl From<anyhow::Error> for FaultError {
 pub fn apply_fault(
     connect_uri: &str,
     runs: &RunStore,
+    root: &std::path::Path,
     run_id: &str,
     request: InjectFaultRequest,
 ) -> Result<RunFault, FaultError> {
@@ -140,6 +154,7 @@ pub fn apply_fault(
         return Err(FaultError::Conflict(format!("run {run_id} is not active")));
     }
     match request {
+        InjectFaultRequest::Block { .. } => block::apply(connect_uri, runs, root, &run, &request),
         InjectFaultRequest::NetworkLink { id, vm, interface } => network::apply_link_down(
             connect_uri,
             runs,
@@ -202,6 +217,7 @@ pub fn apply_fault(
 /// Undo a recorded fault using its persisted host-side handle.
 pub fn heal_fault(connect_uri: &str, fault: &RunFault) -> Result<()> {
     match fault.kind.as_str() {
+        "block" => block::heal(connect_uri, fault),
         "noop" => {
             if fault.handle == "fail" {
                 bail!("simulated noop fault heal failure");
@@ -217,6 +233,9 @@ pub fn heal_fault(connect_uri: &str, fault: &RunFault) -> Result<()> {
 
 pub fn observe_fault(connect_uri: &str, fault: &RunFault) -> Result<FaultObservation, FaultError> {
     match fault.kind.as_str() {
+        "block" => {
+            block::observe(connect_uri, fault).map_err(|e| FaultError::Conflict(format!("{e:#}")))
+        }
         "noop" => Ok(FaultObservation {
             fault_id: fault.id.clone(),
             kind: fault.kind.clone(),

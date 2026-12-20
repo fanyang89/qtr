@@ -9,6 +9,7 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
 
     match cli.command {
+        Command::BlockWorker { name, mode } => qtr::fault::block::worker::run(&name, mode),
         Command::Disk(args) => disk::run(args),
         Command::Host(args) => host::run(args),
         Command::Storage(args) => storage::run(args),

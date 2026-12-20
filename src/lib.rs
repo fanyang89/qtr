@@ -12,6 +12,7 @@ pub mod jobs;
 pub mod kernel;
 mod libvirt;
 pub mod network;
+mod qmp;
 pub mod run_cli;
 pub mod runs;
 pub mod skill;

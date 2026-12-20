@@ -333,6 +333,29 @@ impl RunStore {
         Ok(())
     }
 
+    pub(crate) fn record_power_loss(
+        &self,
+        run: &str,
+        id: &str,
+        event: &str,
+        detail: &Value,
+    ) -> Result<()> {
+        let mut conn = self.connect()?;
+        // A cache can be cut only once. A retry after the worker has
+        // acknowledged the cut may still need to publish the outcome.
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let recorded: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM run_events WHERE run_id=?1 AND subject=?2 AND kind=?3)",
+            params![run, id, event],
+            |row| row.get(0),
+        )?;
+        if !recorded {
+            Self::record_event(&tx, run, event, id, detail)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn list_events(&self, run_id: &str) -> Result<Option<Vec<RunEvent>>> {
         let connection = self.connect()?;
         let exists = connection

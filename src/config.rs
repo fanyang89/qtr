@@ -12,6 +12,12 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    #[command(hide = true)]
+    BlockWorker {
+        name: String,
+        #[arg(value_enum)]
+        mode: crate::fault::block::Mode,
+    },
     #[command(about = "Create virtual disk images")]
     Disk(DiskArgs),
 
@@ -111,6 +117,21 @@ pub struct FaultArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum FaultCommand {
+    /// Inject a host-side fault on an opted-in managed raw disk
+    Block {
+        #[arg(value_enum)]
+        mode: crate::fault::block::Mode,
+        #[arg(long)]
+        run: String,
+        #[arg(long)]
+        vm: String,
+        #[arg(long)]
+        image: String,
+        #[arg(long)]
+        id: Option<String>,
+        #[arg(long)]
+        delay_ms: Option<u32>,
+    },
     /// List faults recorded for a run
     List {
         #[arg(long)]

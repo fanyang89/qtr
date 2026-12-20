@@ -4167,6 +4167,51 @@ pub fn domains_using_image(connect_uri: &str, image: &Path) -> Result<Vec<String
         .collect())
 }
 
+fn has_storage_slice(xml: &str, target: &str) -> Result<bool> {
+    let doc = Document::parse(xml)?;
+    let devices = required_child(doc.root_element(), "devices")?;
+    Ok(devices
+        .children()
+        .filter(|n| n.has_tag_name("disk"))
+        .any(|disk| {
+            optional_child(disk, "target").and_then(|t| t.attribute("dev")) == Some(target)
+                && optional_child(disk, "source")
+                    .and_then(|s| optional_child(s, "slices"))
+                    .is_some()
+        }))
+}
+
+pub(crate) fn image_resize_blocker(
+    connect_uri: &str,
+    image: &Path,
+    requested: u64,
+) -> Result<Option<String>> {
+    let root = image.parent().context("missing image root")?;
+    let image_id = image
+        .file_name()
+        .and_then(|n| n.to_str())
+        .context("invalid image name")?;
+    for a in managed_image_attachments(connect_uri, root)?
+        .into_iter()
+        .filter(|a| a.image_id == image_id)
+    {
+        if a.active {
+            return Ok(Some(format!(
+                "image is attached to active VM {}",
+                a.vm_name
+            )));
+        }
+        let xml = current_domain_xml(connect_uri, &a.vm_name)?;
+        if has_storage_slice(&xml, &a.target)? && requested != image.metadata()?.len() {
+            return Ok(Some(format!(
+                "cannot resize a fixed storage slice on VM {} disk {}",
+                a.vm_name, a.target
+            )));
+        }
+    }
+    Ok(None)
+}
+
 pub fn active_domain_using_image(connect_uri: &str, image: &Path) -> Result<Option<String>> {
     let root = image
         .parent()
@@ -5543,6 +5588,11 @@ pub fn resize_disk_by_name(
         });
     }
 
+    if has_storage_slice(&xml, &target).map_err(VmApiError::Internal)? {
+        return Err(VmApiError::Conflict(anyhow::anyhow!(
+            "cannot resize a fixed storage slice on VM {name} disk {target}"
+        )));
+    }
     if online {
         domain
             .block_resize(&target, new_size_bytes, sys::VIR_DOMAIN_BLOCK_RESIZE_BYTES)
@@ -5803,8 +5853,17 @@ pub fn create_by_manifest(connect_uri: &str, mut manifest: VmManifest) -> VmApiR
 
 pub(crate) fn define_new_by_manifest(
     connect_uri: &str,
+    manifest: VmManifest,
+    uuid: &str,
+) -> VmApiResult<()> {
+    define_managed(connect_uri, manifest, uuid, &[])
+}
+
+pub(crate) fn define_managed(
+    connect_uri: &str,
     mut manifest: VmManifest,
     uuid: &str,
+    slices: &[(usize, u64)],
 ) -> VmApiResult<()> {
     let base_dir = env::current_dir()
         .context("failed to determine current directory")
@@ -5824,6 +5883,9 @@ pub(crate) fn define_new_by_manifest(
             VmApiError::Internal(anyhow::anyhow!("generated domain XML is missing name"))
         })?;
     xml.insert_str(name_end, &format!("\n  <uuid>{uuid}</uuid>"));
+    if !slices.is_empty() {
+        xml = crate::fault::block::prepare(&xml, slices).map_err(VmApiError::InvalidRequest)?;
+    }
     let conn = connect(connect_uri).map_err(VmApiError::Internal)?;
     ensure_domain_absent_api(&conn, &manifest.name)?;
     prepare_serial_log_path(manifest.serial_log.as_deref()).map_err(VmApiError::Internal)?;

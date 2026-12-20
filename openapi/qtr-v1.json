@@ -3621,6 +3621,19 @@
         },
         "additionalProperties": false
       },
+      "BlockFaultMode": {
+        "type": "string",
+        "enum": [
+          "readEio",
+          "writeEio",
+          "readLatency",
+          "writeLatency",
+          "flushError",
+          "flushStall",
+          "volatileCache",
+          "powerLoss"
+        ]
+      },
       "CloneImageRequest": {
         "type": "object",
         "required": [
@@ -3742,6 +3755,13 @@
           "format"
         ],
         "properties": {
+          "blockFaults": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Prepare a managed raw virtio-blk clone for live block faults."
+          },
           "bus": {
             "$ref": "#/components/schemas/VmDiskBus"
           },
@@ -4046,6 +4066,48 @@
       },
       "InjectFaultRequest": {
         "oneOf": [
+          {
+            "type": "object",
+            "description": "Target a managed raw virtio-blk clone prepared with blockFaults.",
+            "required": [
+              "vm",
+              "imageId",
+              "mode",
+              "kind"
+            ],
+            "properties": {
+              "delayMs": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int32",
+                "maximum": 5000,
+                "minimum": 1
+              },
+              "id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "imageId": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "block"
+                ]
+              },
+              "mode": {
+                "$ref": "#/components/schemas/BlockFaultMode"
+              },
+              "vm": {
+                "type": "string"
+              }
+            }
+          },
           {
             "type": "object",
             "description": "Disconnect the virtual NIC link via libvirt (zero extra privileges).",
