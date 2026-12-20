@@ -1,7 +1,120 @@
 use super::*;
 use crate::libvirt::Connect;
 use crate::runs::{self, Run, RunResource};
+use serde_json::{Value, json};
 use virt::domain::Domain;
+
+fn managed_serial_path(jobs: &JobService, resource: &RunResource) -> anyhow::Result<PathBuf> {
+    let uuid = uuid::Uuid::parse_str(&resource.token)?;
+    jobs.serial_log_path(&format!("{}.{uuid}", resource.id))
+}
+
+fn serial_snapshot(jobs: &JobService, resource: &RunResource) -> anyhow::Result<Value> {
+    use rustix::fs::OFlags;
+    use std::io::{Read, Seek, SeekFrom};
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
+        .open(managed_serial_path(jobs, resource)?)?;
+    let meta = file.metadata()?;
+    anyhow::ensure!(meta.is_file(), "expected regular log");
+    let offset = meta.len().saturating_sub(MAX_SERIAL_LOG_BYTES as u64);
+    file.seek(SeekFrom::Start(offset))?;
+    let mut data = Vec::new();
+    file.take(meta.len() - offset).read_to_end(&mut data)?;
+    Ok(
+        json!({"totalBytes":meta.len(),"truncated":offset>0 || data.len() as u64 != meta.len(),
+        "capturedAtMs":runs::now_ms(),"content":String::from_utf8_lossy(&data)}),
+    )
+}
+
+fn vm_request(resource: &RunResource) -> Option<CreateVmRequest> {
+    match serde_json::from_str(&resource.request).ok()? {
+        RunCreateRequest::Vm { request } => Some(request),
+        _ => None,
+    }
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+pub(super) struct Evidence {
+    manifest: Value,
+    run: Run,
+    topology: Vec<Value>,
+    events: Vec<runs::RunEvent>,
+    serial: std::collections::BTreeMap<String, Value>,
+}
+
+#[utoipa::path(get, path = "/runs/{id}/evidence", tag = "runs", security(("bearerAuth" = [])),
+    params(("id" = String, Path)),
+    responses((status = OK, body = Evidence), (status = NOT_FOUND, body = ProblemDetails),
+        (status = UNAUTHORIZED, body = ProblemDetails), (status = INTERNAL_SERVER_ERROR, body = ProblemDetails)))]
+pub(super) async fn evidence(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> AppResult<Json<Evidence>> {
+    let jobs = job_service(&state)?;
+    locked(jobs, move |jobs| {
+        let mut run = jobs.runs.get(&id)?.ok_or(AppError::NotFound)?;
+        let mut events = jobs.runs.list_events(&id)?.ok_or(AppError::NotFound)?;
+        // Diagnostics can contain host paths and command lines.
+        for event in &mut events {
+            if let Some(detail) = event.detail.as_object_mut() {
+                detail.remove("error");
+            }
+        }
+        for fault in &mut run.faults {
+            fault.error = None;
+        }
+        let mut topology = Vec::new();
+        let mut serial = std::collections::BTreeMap::new();
+        let mut issues = Vec::new();
+        for resource in run.resources.iter().filter(|r| r.kind == "vm") {
+            let name = &resource.id;
+            let Some(vm) = vm_request(resource) else {
+                issues.push(format!("{name}: missing VM metadata"));
+                continue;
+            };
+            topology.push(
+                json!({"name":name,"resources":vm.resources,"disks":vm.disks,
+                "networkId":vm.network_id,"interfaces":vm.interfaces,"state":resource.state}),
+            );
+            if !vm.console.serial_log {
+                issues.push(format!("{name}: serial disabled"));
+                continue;
+            }
+            let saved = jobs.runs.serial(&id, name).ok().flatten();
+            let snapshot = if resource.state == "ready"
+                && owned_domain(&state.connect_uri, resource)
+                    .ok()
+                    .flatten()
+                    .is_some()
+            {
+                serial_snapshot(&jobs, resource).ok().or(saved)
+            } else {
+                saved
+            };
+            if let Some(log) = snapshot {
+                if log["truncated"] == true {
+                    issues.push(format!("{name}: serial truncated"));
+                }
+                serial.insert(name.clone(), log);
+            } else {
+                issues.push(format!("{name}: serial unavailable"));
+            }
+        }
+        let manifest = json!({"version":1,"qtrVersion":env!("CARGO_PKG_VERSION"),"runId":id,
+            "collectedAtMs":runs::now_ms(),"partial":!issues.is_empty(),"issues":issues});
+        Ok(Json(Evidence {
+            manifest,
+            run,
+            topology,
+            events,
+            serial,
+        }))
+    })
+    .await
+}
 
 #[derive(Deserialize, Serialize, utoipa::ToSchema)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
@@ -148,7 +261,9 @@ pub(super) async fn observe_run_fault(
             .runs
             .get_fault(&id, &fault_id)?
             .ok_or(AppError::NotFound)?;
-        Ok(Json(crate::fault::observe_fault(&uri, &fault)?))
+        let observation = crate::fault::observe_fault(&uri, &fault)?;
+        jobs.runs.observe(&id, &observation)?;
+        Ok(Json(observation))
     })
     .await
 }
@@ -392,7 +507,11 @@ pub(super) async fn create_resource(
                         .collect::<Vec<_>>();
                     reject_active_install(&jobs, &request.name, &image_ids)?;
                     reject_writable_backing_images(&jobs, &image_ids)?;
-                    let manifest = request.into_manifest(&jobs).map_err(AppError::BadRequest)?;
+                    let mut manifest =
+                        request.into_manifest(&jobs).map_err(AppError::BadRequest)?;
+                    if manifest.serial_log.is_some() {
+                        manifest.serial_log = Some(managed_serial_path(&jobs, &resource)?);
+                    }
                     ensure_manifest_networks_active(&uri, &manifest)
                         .map_err(AppError::BadRequest)?;
                     for attachment in vm::managed_image_attachments(&uri, jobs.image_root())? {
@@ -468,6 +587,12 @@ pub(super) async fn cleanup_run(
                             .map_err(|e| AppError::Internal(e.into()))?
                         {
                             domain.destroy().map_err(|e| AppError::Internal(e.into()))?;
+                        }
+                        // Preserve the final tail before losing the UUID ownership check.
+                        if vm_request(&resource).is_some_and(|vm| vm.console.serial_log)
+                            && let Ok(log) = serial_snapshot(&jobs, &resource)
+                        {
+                            let _ = jobs.runs.save_serial(&id, &resource.id, &log);
                         }
                         domain
                             .undefine()

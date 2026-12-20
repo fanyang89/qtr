@@ -80,7 +80,7 @@ pub struct RunEvent {
     pub detail: Value,
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| i64::try_from(duration.as_millis()).unwrap_or(i64::MAX))
@@ -160,6 +160,9 @@ impl RunStore {
                  healed_at_ms INTEGER
              );
              CREATE INDEX IF NOT EXISTS idx_run_faults_run_id ON run_faults(run_id, seq);
+             CREATE TABLE IF NOT EXISTS run_serial (
+                run_id TEXT NOT NULL, vm TEXT NOT NULL, snapshot TEXT NOT NULL,
+                PRIMARY KEY(run_id, vm));
              CREATE TABLE IF NOT EXISTS run_events (
                  seq INTEGER PRIMARY KEY AUTOINCREMENT,
                  run_id TEXT NOT NULL REFERENCES runs(id),
@@ -330,6 +333,43 @@ impl RunStore {
              VALUES (?1, ?2, ?3, ?4, ?5)",
             params![run_id, timestamp_ms, kind, subject, detail_json],
         )?;
+        Ok(())
+    }
+
+    pub(crate) fn save_serial(&self, run: &str, vm: &str, snapshot: &Value) -> Result<()> {
+        self.connect()?.execute(
+            "INSERT OR REPLACE INTO run_serial VALUES (?1, ?2, ?3)",
+            params![run, vm, snapshot.to_string()],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn serial(&self, run: &str, vm: &str) -> Result<Option<Value>> {
+        Ok(self
+            .connect()?
+            .query_row(
+                "SELECT snapshot FROM run_serial WHERE run_id=?1 AND vm=?2",
+                params![run, vm],
+                |row| parse_json_column(row.get(0)?, "run_serial.snapshot"),
+            )
+            .optional()?)
+    }
+
+    pub(crate) fn observe(
+        &self,
+        run: &str,
+        observation: &crate::fault::FaultObservation,
+    ) -> Result<()> {
+        let mut conn = self.connect()?;
+        let tx = conn.transaction()?;
+        Self::record_event(
+            &tx,
+            run,
+            "fault_observed",
+            &observation.fault_id,
+            &json!(observation),
+        )?;
+        tx.commit()?;
         Ok(())
     }
 

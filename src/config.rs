@@ -88,6 +88,12 @@ pub enum RunCommand {
     Show { id: String },
     /// Show the event timeline for one run
     Events { id: String },
+    /// Export a managed run's infrastructure evidence under OUTPUT/ID
+    Collect {
+        id: String,
+        #[arg(long, default_value = "evidence")]
+        output: std::path::PathBuf,
+    },
     /// Heal active faults and destroy all owned resources for a run
     Cleanup { id: String },
 }

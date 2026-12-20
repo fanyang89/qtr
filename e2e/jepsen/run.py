@@ -51,18 +51,26 @@ class SmokeTest:
                 run = self.fixture.api("POST", f"/runs/{run_id}/cleanup")
                 if run["state"] != "closed":
                     raise RuntimeError("run did not close")
-                (self.artifacts / f"{run_id}-final.json").write_text(json.dumps(run, indent=2))
+                (self.artifacts / f"{run_id}-final.json").write_text(
+                    json.dumps(run, indent=2)
+                )
             except urllib.error.HTTPError as error:
                 if error.code != 404:
                     failures.append(run_id)
             except Exception:
                 failures.append(run_id)
         if failures:
-            raise RuntimeError("cleanup incomplete; retain base and inspect runs: " + ", ".join(failures))
+            raise RuntimeError(
+                "cleanup incomplete; retain base and inspect runs: "
+                + ", ".join(failures)
+            )
 
     def diagnostics(self):
-        files = [self.fixture.logs / f"{run_id}-{logical}.serial.log"
-                 for run_id in self.run_ids for logical in ("n1", "n2", "n3")]
+        files = [
+            self.fixture.serial_path(f"{run_id}-{logical}")
+            for run_id in self.run_ids
+            for logical in ("n1", "n2", "n3")
+        ]
         service_log = os.environ.get("QTR_CLOUD_SERVICE_LOG")
         if service_log:
             files.append(Path(service_log))
