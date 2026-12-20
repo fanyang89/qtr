@@ -20,6 +20,7 @@
 - [Host-side fault injection](fault-injection.md): inject, observe, and heal network link, partition, and `tc netem` faults.
 - [Jepsen smoke test](jepsen-smoke.md): validate three real nodes, lifecycle faults, and rollback.
 - [Cloud guest E2E](cloud-vm-e2e.md): validate real guest readiness, reboot, and cleanup.
+- [Network fault E2E](../e2e/network-faults/README.md): test host-side faults, service recovery, TAP reuse, and cleanup on three KVM guests.
 - [Jepsen adapter](../integrations/jepsen/README.md): provision ephemeral nodes and inject hypervisor lifecycle faults.
 
 ## Reference
