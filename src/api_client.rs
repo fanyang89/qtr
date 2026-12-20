@@ -160,6 +160,11 @@ mod tests {
             let events = client.request_json(Method::GET, "/api/v1/runs/cli-test/events")?;
             assert_eq!(events[0]["kind"], "run_created");
             let cleaned = client.request_json(Method::POST, "/api/v1/runs/cli-test/cleanup")?;
+            let evidence = client.request_json(Method::GET, "/api/v1/runs/cli-test/evidence")?;
+            assert_eq!(evidence["run"], cleaned);
+            assert_eq!(evidence["manifest"]["partial"], false);
+            assert_eq!(evidence["manifest"]["runId"], "cli-test");
+            assert_eq!(evidence["events"][0]["kind"], "run_created");
             assert_eq!(cleaned["state"], "closed");
             let error = client
                 .request_json(Method::GET, "/api/v1/runs/does-not-exist")

@@ -139,6 +139,35 @@ fn failed_event_rolls_back_state() {
 }
 
 #[test]
+fn evidence_survives_closure_and_restart() {
+    let root = directory();
+    let store = RunStore::open(&root).unwrap();
+    store.create("lab").unwrap();
+    let sample = crate::fault::FaultObservation {
+        fault_id: "f".into(),
+        kind: "networkPartition".into(),
+        state: "active".into(),
+        active_on_host: true,
+        counters: json!({"droppedPackets":5}),
+    };
+    store.observe("lab", &sample).unwrap();
+    let log = json!({"content":"last boot"});
+    store.save_serial("lab", "node", &log).unwrap();
+    store.run_state("lab", "cleaning").unwrap();
+    store.run_state("lab", "closed").unwrap();
+    drop(store);
+    let store = RunStore::open(&root).unwrap();
+    assert_eq!(store.serial("lab", "node").unwrap(), Some(log));
+    assert_eq!(store.serial("other", "node").unwrap(), None);
+    let events = store.list_events("lab").unwrap().unwrap();
+    assert_eq!(events[1].kind, "fault_observed");
+    assert_eq!(events[1].detail, json!(sample));
+    assert_eq!(store.get("lab").unwrap().unwrap().state, "closed");
+    drop(store);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn faults_and_events_persist_in_order_and_hide_handles() {
     let directory = directory();
     let store = RunStore::open(&directory).unwrap();

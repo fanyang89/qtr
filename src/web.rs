@@ -811,6 +811,7 @@ fn documented_api(state: &AppState) -> (Router<AppState>, utoipa::openapi::OpenA
         .routes(routes!(run_api::create_run, run_api::get_run))
         .routes(routes!(run_api::list_runs))
         .routes(routes!(run_api::list_run_events))
+        .routes(routes!(run_api::evidence))
         .routes(routes!(run_api::list_run_faults, run_api::inject_fault))
         .routes(routes!(run_api::heal_all_run_faults))
         .routes(routes!(run_api::observe_run_fault))

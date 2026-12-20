@@ -162,10 +162,19 @@ class CloudTest:
                     f"{type(error).__name__}: {error}\n"
                 )
             time.sleep(3)
-        raise TimeoutError("guest agent, SSH, cloud-init or new boot ID did not become ready")
+        raise TimeoutError(
+            "guest agent, SSH, cloud-init or new boot ID did not become ready"
+        )
+
+    def serial_path(self, name):
+        # Managed guests have a UUID between the name and the suffix.
+        matches = list(
+            self.logs.glob(f"{name}.????????-????-????-????-????????????.serial.log")
+        )
+        return matches[0] if len(matches) == 1 else self.logs / f"{name}.serial.log"
 
     def diagnostics(self):
-        serial = self.logs / f"{self.name}.serial.log"
+        serial = self.serial_path(self.name)
         if serial.exists():
             shutil.copyfile(serial, self.artifacts / "serial.log")
         if self.address:

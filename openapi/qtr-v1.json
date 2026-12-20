@@ -1424,6 +1424,71 @@
         ]
       }
     },
+    "/api/v1/runs/{id}/evidence": {
+      "get": {
+        "tags": [
+          "runs"
+        ],
+        "operationId": "evidence",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Evidence"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/api/v1/runs/{id}/faults": {
       "get": {
         "tags": [
@@ -3887,6 +3952,39 @@
           "raw",
           "qcow2"
         ]
+      },
+      "Evidence": {
+        "type": "object",
+        "required": [
+          "manifest",
+          "run",
+          "topology",
+          "events",
+          "serial"
+        ],
+        "properties": {
+          "events": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RunEvent"
+            }
+          },
+          "manifest": {},
+          "run": {
+            "$ref": "#/components/schemas/Run"
+          },
+          "serial": {
+            "type": "object",
+            "additionalProperties": {},
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "topology": {
+            "type": "array",
+            "items": {}
+          }
+        }
       },
       "FaultObservation": {
         "type": "object",

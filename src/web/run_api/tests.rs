@@ -337,8 +337,10 @@ async fn vm_cleanup_uses_uuid_and_stops_before_deleting_mismatched_resources() {
     let request = json!({"kind":"vm", "request": {
         "name":name, "resources":{"vcpus":1,"memoryMib":128},
         "disks":[{"imageId":"node.qcow2","format":"qcow2","bus":"virtio-blk"}],
-        "networkId":"default", "console":{"graphics":"none","serialLog":false}
+        "networkId":"default", "console":{"graphics":"none","serialLog":true}
     }});
+    let legacy = jobs.serial_log_path(&name).unwrap();
+    std::fs::write(&legacy, "previous guest").unwrap();
     call(
         &app,
         "POST",
@@ -360,6 +362,19 @@ async fn vm_cleanup_uses_uuid_and_stops_before_deleting_mismatched_resources() {
     let xml = domain
         .get_xml_desc(virt::sys::VIR_DOMAIN_XML_INACTIVE)
         .unwrap();
+    let path = jobs.log_root().join(format!("{name}.{uuid}.serial.log"));
+    assert!(xml.contains(path.to_str().unwrap()));
+    let before = call(
+        &app,
+        "GET",
+        "/runs/test-run/evidence",
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(before["manifest"]["partial"], true);
+    assert_eq!(before["serial"], json!({}));
+    std::fs::write(path, "current guest").unwrap();
     domain.undefine().unwrap();
     let replacement_uuid = Uuid::new_v4().to_string();
     let replacement =
@@ -388,6 +403,16 @@ async fn vm_cleanup_uses_uuid_and_stops_before_deleting_mismatched_resources() {
     )
     .await;
     assert!(Domain::lookup_by_name(&connection, &name).is_err());
+    let after = call(
+        &app,
+        "GET",
+        "/runs/test-run/evidence",
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(after["serial"][&name]["content"], "current guest");
+    assert_eq!(std::fs::read_to_string(legacy).unwrap(), "previous guest");
     assert!(!jobs.image_root().join("node.qcow2").exists());
     assert!(jobs.image_root().join("base.raw").exists());
     drop(app);
