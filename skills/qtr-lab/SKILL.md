@@ -28,11 +28,12 @@ minimum acceptance criteria (target, observable effect, undo and recovery),
 and any workaround with its limitations. Leave implementation to a separate
 request.
 
-For example, check whether qtr can isolate only Raft peer traffic between
-selected nodes while preserving client and management access. If only guest
-filtering works, flag the missing out-of-band control. Continue on qtr guests
-when a substitute preserves the requested semantics. Otherwise mark that
-trial blocked and proceed with independent trials.
+For etcd, partition the elected leader from both followers with
+`qtr fault net partition --run RUN --id FAULT --from LEADER --to A --to B
+--direction both --protocol tcp --port 2380`. For MySQL use the source and
+replica with TCP/3306. For disk trials follow `docs/fault-injection.md`:
+attach a managed raw clone with `blockFaults: true`, verify the WAL mount,
+and inject one mode per run. See `docs/evidence.md` for runnable KVM trials.
 
 ## Run and verify
 
@@ -52,7 +53,17 @@ trial blocked and proceed with independent trials.
   disk trial, verify the selected WAL device sees the requested error or
   latency. After healing, check convergence and every acknowledged write;
   track timeouts separately as unknown outcomes.
-- In `finally`, undo faults, collect evidence and explicitly clean up the
-  owned run unless retention was requested. Verify `closed` or report the
-  run ID and cleanup retry action. Report each trial's verdict, supporting
-  observations, recovery time, remaining gaps and artifact locations.
+- Call `qtr fault observe --run RUN FAULT` during traffic and after healing.
+  Verify drops or a timed guest disk probe as well as `activeOnHost`.
+  After a lost reply or restart, list the same run's faults before retrying.
+  Heal by ID; managed Jepsen must never fall back to guest filtering.
+- In `finally`, heal, run `qtr run collect RUN --output DIR`, and explicitly
+  clean up the owned run even if collection failed, unless retention was
+  requested. Verify `closed`, all faults healed and resources deleted, then
+  collect again to include cleanup. On failure retain the state roots and
+  report the run ID and `qtr run cleanup RUN` retry. Treat logs as private.
+- Store timed business outcomes under `DIR/RUN/workload/` and write
+  `verdict.json` with recovery time, supporting observations and cleanup
+  status. Report BLOCKED for missing prerequisites, INCONCLUSIVE for an
+  invalid baseline or missing effect, FAIL for a demonstrated violation,
+  PASS only after verified recovery. Report paths and any manifest issues.
