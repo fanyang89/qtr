@@ -31,6 +31,86 @@
    (Object.)
    (atom false)))
 
+(deftest managed-faults-are-scoped-to-this-nemesis
+  (let [calls (atom [])
+        qtr (->FakeApi calls (fn [{:keys [path body]}]
+                               (case (last path)
+                                 "observe" {:activeOnHost true}
+                                 "heal" {:state "healed"}
+                                 "faults" {:state "active" :id (:id body)})))
+        subject (qtr-nemesis/qtr-nemesis (assoc (test-cluster qtr) :managed-run? true))
+        invoke #(nemesis/invoke! subject {} %)]
+    (doseq [[op kind] [[:disconnect "networkLink"] [:netem "networkNetem"]]]
+      (let [result (invoke {:f op :value (cond-> {:node "n1"} (= op :netem) (assoc :delayMs 40))})]
+        (is (= kind (:kind (:body (last @calls)))))
+        (is (:qtr/fault-id result))
+        (is (:activeOnHost (:qtr/observation (invoke {:f :observe}))))
+        (invoke {:f :heal})
+        (is (= ["runs" "run-123" "faults" (:qtr/fault-id result) "heal"]
+               (:path (last @calls))))))
+    (is (:qtr/error (invoke {:f :power-loss})))
+    (let [cache (invoke {:f :block-fault :value {:node "192.0.2.12" :mode "volatileCache"}})]
+      (is (= "run-123-n2-wal.raw" (get-in (last @calls) [:body :imageId])))
+      (is (= (:qtr/fault-id cache) (:qtr/fault-id (invoke {:f :power-loss}))))
+      (is (= "powerLoss" (get-in (last @calls) [:body :mode])))
+      (is (nil? (:qtr/error (invoke {:f :heal})))))))
+
+(deftest managed-connection-failure-does-not-block-new-faults
+  (let [attempts (atom 0)
+        qtr (->FakeApi (atom []) (fn [{:keys [body]}]
+                                   (if (= 1 (swap! attempts inc))
+                                     (throw (java.net.ConnectException. "refused"))
+                                     {:id (:id body) :state "active"})))
+        subject (qtr-nemesis/qtr-nemesis (assoc (test-cluster qtr) :managed-run? true))
+        inject #(nemesis/invoke! subject {} {:f :disconnect :value {:node "n1"}})]
+    (is (= "refused" (:qtr/error (inject))))
+    (is (nil? (:qtr/error (inject))))
+    (is (= 2 @attempts))))
+
+(deftest managed-ambiguous-request-needs-confirmed-absence
+  (let [available (atom true)
+        attempts (atom 0)
+        qtr (->FakeApi (atom []) (fn [{:keys [method path body]}]
+                                   (cond
+                                     (= method :get) (if @available [] (throw (Exception. "offline")))
+                                     (= "heal" (last path))
+                                     (throw (ex-info "missing" {:type ::api/http-error :status 404}))
+                                     (= 1 (swap! attempts inc)) (throw (java.io.IOException. "lost"))
+                                     :else {:id (:id body) :state "active"})))
+        subject (qtr-nemesis/qtr-nemesis (assoc (test-cluster qtr) :managed-run? true))
+        inject #(nemesis/invoke! subject {} {:f :disconnect :value {:node "n1"}})]
+    (is (= "lost" (:qtr/error (inject))))
+    (reset! available false)
+    (is (:qtr/error (nemesis/invoke! subject {} {:f :heal})))
+    (is (= "heal pending fault first" (:qtr/error (inject))))
+    (reset! available true)
+    (is (nil? (:qtr/error (nemesis/invoke! subject {} {:f :heal}))))
+    (is (nil? (:qtr/error (inject))))))
+
+(deftest managed-lost-response-and-teardown
+  (let [calls (atom [])
+        id (atom nil)
+        retries (atom 0)
+        qtr (->FakeApi calls (fn [{:keys [method path body]}]
+                               (cond
+                                 (= method :get) [{:id @id}]
+                                 (= "heal" (last path))
+                                 (if (= 1 (swap! retries inc))
+                                   (throw (Exception. "lost heal"))
+                                   {:state "healed"})
+                                 :else (do (reset! id (:id body))
+                                           (throw (Exception. "lost injection"))))))
+        subject (qtr-nemesis/qtr-nemesis (assoc (test-cluster qtr) :managed-run? true))
+        result (nemesis/invoke! subject {} {:f :partition :value {:from "n1" :to "n2"
+                                                                 :direction :both :ports [2380]}})]
+    (is (= "lost injection" (:qtr/error result)))
+    (is (= ["run-123-n1"] (get-in @calls [0 :body :from])))
+    (is (= [2380] (get-in @calls [0 :body :ports])))
+    (nemesis/teardown! subject {})
+    (nemesis/teardown! subject {})
+    (is (= 2 @retries))
+    (is (= ["runs" "run-123" "faults" @id "heal"] (:path (last @calls))))))
+
 (deftest invokes-explicit-logical-and-address-targets
   (let [qtr (->FakeApi (atom []) (constantly nil))
         subject (qtr-nemesis/qtr-nemesis (test-cluster qtr))

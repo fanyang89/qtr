@@ -1,7 +1,7 @@
 # qtr Jepsen Adapter
 
 This library provisions ephemeral Jepsen database nodes through one qtr REST
-endpoint and provides a nemesis for VM lifecycle and guest network faults. It does not
+endpoint and provides a nemesis for VM lifecycle, network and block faults. It does not
 replace Jepsen's database, client, workload, checker, operating-system, or
 network nemesis implementations.
 
@@ -115,11 +115,43 @@ best-effort resumed during nemesis teardown.
 These are out-of-band hypervisor faults. Continue to use Jepsen's normal SSH
 control path and in-guest nemeses for:
 
-- `tc` delay, loss, and packet shaping;
 - process kill/pause faults;
 - clock skew and file faults.
 
-## Directed guest partitions
+## Managed faults
+
+With `:managed-run? true`, `:partition`, `:netem`, `:disconnect` and
+`:block-fault` use the [native API](../../docs/fault-injection.md). The
+adapter maps logical names or addresses to VM IDs. One fault can be pending
+per nemesis. `:observe` returns `:qtr/observation` and persists a sample.
+`:heal` and teardown use the original fault ID. A lost response triggers
+reconciliation and best-effort healing; check `:qtr/error` and
+`qtr/teardown-diagnostics`, then clean up the managed run. Missing host
+capabilities fail the operation without a guest fallback.
+Connection setup failures leave the nemesis free for another injection.
+After an ambiguous timeout, use `:heal` before injecting again. A missing
+fault is cleared only after the run's fault listing confirms its absence.
+
+```clojure
+{:f :partition :value {:from "n1" :to ["n2" "n3"] :direction :both
+                        :protocol "tcp" :ports [2380]}}
+{:f :observe}
+{:f :heal}
+{:f :netem :value {:node "n2" :delayMs 40 :lossPercent 2}}
+{:f :heal}
+{:f :block-fault :value {:node "n2" :mode "flushStall" :delayMs 500}}
+{:f :heal}
+```
+
+Set `:wal-base-image-id` to a blank raw base to provision a dedicated
+`<vm-id>-wal.raw` clone per VM. Mount and configure the WAL in database
+setup. Use a fresh clone for destructive faults. Collect
+[evidence](../../docs/evidence.md) before and after `with-cluster` cleanup.
+For disk power loss, start a `:block-fault` with `:mode "volatileCache"`,
+then issue `{:f :power-loss}` without a target. This reuses the pending cache
+ID. Observe dirty and lost sectors before healing.
+
+## Directed partitions
 
 Use the same `qtr/qtr-nemesis` in a Jepsen test with `qtr/test-options`.
 For example, after identifying `n1` as the Raft leader, isolate it from both
@@ -139,7 +171,10 @@ from every `:from` node to every `:to` node; `:both` also drops the reverse
 edges. `:qtr/edges` reports installed directions as logical name pairs.
 Test one-way delivery with datagrams: TCP and ping need return traffic.
 
-This is an in-guest fault, using Jepsen SSH sessions and `sudo -n nft`
+In managed runs the default covers all forwarded peer traffic, including
+peer SSH. Specify ports to narrow the scope. Host SSH remains reachable.
+
+**Legacy mode only:** This is an in-guest fault, using Jepsen SSH sessions and `sudo -n nft`
 (included in `debian-cloud-config`). It covers the discovered IPv4 addresses
 only. TCP source or destination port 22 is exempt for SSH. Other traffic
 between selected peers, including client traffic, is affected.

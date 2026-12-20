@@ -96,6 +96,12 @@
   (vec nodes))
 
 (defn- validate-config! [config]
+  (when (and (:wal-base-image-id config) (not (:managed-run? config)))
+    (throw (ex-info "WAL clones require managed runs" {:type ::invalid-config})))
+  (when-let [wal (:wal-base-image-id config)]
+    (require-public-id! wal "wal-base-image-id" 255)
+    (when-not (.endsWith ^String wal ".raw")
+      (throw (ex-info "wal-base-image-id must end with .raw" {:type ::invalid-config}))))
   (when (and (contains? config :managed-run?)
              (not (instance? Boolean (:managed-run? config))))
     (throw (ex-info "managed-run? must be a boolean" {:type ::invalid-config})))
@@ -307,13 +313,16 @@
                  (some? vendor-data) (assoc :vendorData vendor-data)))
     (track! cluster {:kind :seed :id seed-id})
 
+    (when-let [base (:wal-base-image-id config)]
+      (create-resource! cluster "imageClone" nil {:id (str vm-id "-wal.raw")} base))
     (create-resource! cluster "vm" ["vms"]
                {:name vm-id
                 :resources {:vcpus (:vcpus config)
                             :memoryMib (:memory-mib config)}
-                :disks [{:imageId image-id
-                         :format "qcow2"
-                         :bus "virtio-blk"}]
+                :disks (cond-> [{:imageId image-id :format "qcow2" :bus "virtio-blk"}]
+                         (:wal-base-image-id config)
+                         (conj {:imageId (str vm-id "-wal.raw") :format "raw"
+                                :bus "virtio-blk" :blockFaults true}))
                 :networkId (:network-id config)
                 :mediaId nil
                 :cdroms [{:id "cloud-init" :mediaId seed-id}]
