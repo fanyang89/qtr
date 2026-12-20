@@ -70,6 +70,12 @@ tasks:
     cmds:
       - python3 -m unittest discover -s e2e/cloud-vm -p 'test_*.py'
 
+  e2e:network-faults:
+    desc: Exercise managed network faults on three local KVM guests (requires sudo -n)
+    cmds:
+      - cargo build
+      - timeout --signal=TERM --kill-after=90s 15m python3 e2e/network-faults/run.py
+
   e2e:jepsen:
     desc: Run the real three-node Jepsen adapter smoke against a dedicated local qtr API
     cmds:

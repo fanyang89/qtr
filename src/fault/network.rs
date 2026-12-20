@@ -74,6 +74,8 @@ impl NetworkPartitionHandle {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct NetworkNetemHandle {
+    #[serde(default)]
+    previous_noqueue: Option<String>,
     vm: String,
     uuid: String,
     interface_id: String,
@@ -791,14 +793,38 @@ fn read_qdiscs(tap: &str) -> Result<Vec<Value>> {
     serde_json::from_slice(&output.stdout).context("failed to parse tc JSON output")
 }
 
-fn check_root_available(entries: &[Value]) -> Result<(), FaultError> {
-    if entries
+fn check_root_available(entries: &[Value]) -> Result<Option<String>, FaultError> {
+    let mut previous = None;
+    for entry in entries
         .iter()
-        .any(|e| e["root"] == true && e["handle"] != "0:")
+        .filter(|e| e["root"] == true && e["handle"] != "0:")
     {
+        // Recent libvirt creates an explicit noqueue even on a fresh TAP.
+        if previous.is_none()
+            && entry["kind"] == "noqueue"
+            && entry["options"].as_object().is_some_and(|o| o.is_empty())
+            && let Some(handle) = entry["handle"].as_str()
+            && handle
+                .strip_suffix(':')
+                .and_then(|s| u16::from_str_radix(s, 16).ok())
+                .is_some_and(|n| n != 0)
+        {
+            previous = Some(handle.to_owned());
+            continue;
+        }
         return Err(FaultError::Conflict(
             "TAP already has a configured root qdisc".into(),
         ));
+    }
+    Ok(previous)
+}
+
+fn verify_tap(uri: &str, handle: &NetworkNetemHandle) -> Result<()> {
+    let iface = vm::current_live_interface(uri, &handle.vm, &handle.uuid, &handle.interface_id)?;
+    if iface.and_then(|iface| iface.target_dev).as_ref() != Some(&handle.tap)
+        || tap_index(&handle.tap)? != Some(handle.ifindex)
+    {
+        bail!("cannot verify ownership of netem on {}", handle.tap);
     }
     Ok(())
 }
@@ -807,14 +833,45 @@ fn owned_netem(uri: &str, handle: &NetworkNetemHandle) -> Result<Option<NetemSta
     if tap_index(&handle.tap)? != Some(handle.ifindex) {
         return Ok(None);
     }
-    let Some(stats) = netem_stats(&read_qdiscs(&handle.tap)?, &handle.qdisc) else {
-        return Ok(None);
-    };
-    let iface = vm::current_live_interface(uri, &handle.vm, &handle.uuid, &handle.interface_id)?;
-    if iface.and_then(|iface| iface.target_dev).as_ref() != Some(&handle.tap) {
-        bail!("cannot verify ownership of netem on {}", handle.tap);
+    let stats = netem_stats(&read_qdiscs(&handle.tap)?, &handle.qdisc);
+    if stats.is_some() {
+        verify_tap(uri, handle)?;
     }
-    Ok(Some(stats))
+    Ok(stats)
+}
+
+fn restore_noqueue(uri: &str, handle: &NetworkNetemHandle) -> Result<()> {
+    let Some(previous) = &handle.previous_noqueue else {
+        return Ok(());
+    };
+    if tap_index(&handle.tap)? != Some(handle.ifindex) {
+        return Ok(());
+    }
+    match check_root_available(&read_qdiscs(&handle.tap)?)? {
+        Some(current) if &current == previous => return Ok(()),
+        Some(_) => bail!("root qdisc changed on {}", handle.tap),
+        None => {}
+    }
+    verify_tap(uri, handle)?;
+    let output = Command::new("tc")
+        .args([
+            "qdisc",
+            "add",
+            "dev",
+            &handle.tap,
+            "root",
+            "handle",
+            previous,
+            "noqueue",
+        ])
+        .output()?;
+    if !output.status.success() {
+        bail!(
+            "cannot restore noqueue: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(())
 }
 
 pub(crate) fn is_idempotent_tc_del_error(stderr: &str) -> bool {
@@ -895,8 +952,9 @@ pub(crate) fn apply_netem(
         }
     }
 
-    check_root_available(&read_qdiscs(&tap)?)?;
+    let previous_noqueue = check_root_available(&read_qdiscs(&tap)?)?;
     let handle = NetworkNetemHandle {
+        previous_noqueue,
         uuid,
         ifindex,
         qdisc,
@@ -930,10 +988,25 @@ pub(crate) fn apply_netem(
         .map_err(|error| FaultError::Conflict(error.to_string()))?;
 
     let mut added = false;
+    let mut removed = false;
     let applied = (|| -> Result<()> {
-        if require_index(&tap)? != ifindex {
-            bail!("TAP {tap} changed before netem injection");
+        if let Some(previous) = &handle.previous_noqueue {
+            if check_root_available(&read_qdiscs(&tap)?)?.as_ref() != Some(previous) {
+                bail!("root qdisc changed on {tap}");
+            }
+            verify_tap(connect_uri, &handle)?;
+            let output = Command::new("tc")
+                .args(["qdisc", "del", "dev", &tap, "root", "handle", previous])
+                .output()?;
+            if !output.status.success() {
+                bail!(
+                    "cannot detach noqueue: {}",
+                    String::from_utf8_lossy(&output.stderr).trim()
+                );
+            }
+            removed = true;
         }
+        verify_tap(connect_uri, &handle)?;
         let output = Command::new("tc")
             .args(&args)
             .output()
@@ -958,6 +1031,9 @@ pub(crate) fn apply_netem(
             if added {
                 let _ = delete_owned_netem(connect_uri, &handle);
             }
+            if removed {
+                let _ = restore_noqueue(connect_uri, &handle);
+            }
             let message = error.to_string();
             let _ = runs.set_fault_state(&fault.id, "failed", Some(&message));
             Err(FaultError::Internal(error))
@@ -969,7 +1045,8 @@ pub(crate) fn heal_netem(uri: &str, fault: &RunFault) -> Result<()> {
     require_host_network(uri)?;
     let handle: NetworkNetemHandle =
         serde_json::from_str(&fault.handle).context("corrupt network_netem fault handle")?;
-    delete_owned_netem(uri, &handle)
+    delete_owned_netem(uri, &handle)?;
+    restore_noqueue(uri, &handle)
 }
 
 pub(crate) fn observe_netem(uri: &str, fault: &RunFault) -> Result<FaultObservation, FaultError> {
@@ -1124,6 +1201,7 @@ mod tests {
     fn vanished_tap_is_inactive_and_needs_no_tc_or_libvirt_cleanup() {
         let tap = format!("qtr{}", &Uuid::new_v4().simple().to_string()[..12]);
         let handle = NetworkNetemHandle {
+            previous_noqueue: Some("800d:".into()),
             vm: "n1".into(),
             uuid: "missing".into(),
             interface_id: "peer".into(),
@@ -1133,6 +1211,7 @@ mod tests {
         };
         assert!(owned_netem("invalid", &handle).unwrap().is_none());
         delete_owned_netem("invalid", &handle).unwrap();
+        restore_noqueue("invalid", &handle).unwrap();
         let partition = NetworkPartitionHandle {
             table: "qtr_flt_abc".into(),
             bridge: "br0".into(),
@@ -1225,6 +1304,37 @@ mod tests {
                 "10000kbit"
             ]
         );
+    }
+
+    #[test]
+    fn legacy_netem_handle_has_no_root_to_restore() {
+        let handle: NetworkNetemHandle = serde_json::from_value(json!({
+            "vm":"n1", "uuid":"old", "interface_id":"peer",
+            "tap":"vnet0", "ifindex":42, "qdisc":"abc:"
+        }))
+        .unwrap();
+        assert!(handle.previous_noqueue.is_none());
+        restore_noqueue("invalid", &handle).unwrap();
+    }
+
+    #[test]
+    fn libvirt_noqueue_can_be_restored_but_shaping_is_protected() {
+        let root = json!({"kind":"noqueue","handle":"800d:","root":true,"options":{}});
+        assert_eq!(
+            check_root_available(&[root]).unwrap().as_deref(),
+            Some("800d:")
+        );
+        for kind in ["htb", "fq_codel", "netem"] {
+            let root = json!({"kind":kind,"handle":"800d:","root":true,"options":{}});
+            assert!(check_root_available(&[root]).is_err());
+        }
+        for handle in ["", "1:2", "10000:"] {
+            let root = json!({"kind":"noqueue","handle":handle,"root":true,"options":{}});
+            assert!(check_root_available(&[root]).is_err());
+        }
+        let configured =
+            json!({"kind":"noqueue","handle":"1:","root":true,"options":{"unknown":1}});
+        assert!(check_root_available(&[configured]).is_err());
     }
 
     #[test]

@@ -54,8 +54,18 @@ Use `--dry-run` to inspect the generated drop-in
   duplication, reordering, and/or rate limiting on the root qdisc of a VM's host
   TAP device. **Direction:** egress from the host TAP device is **guest inbound**
   traffic. Only one unhealed `networkNetem` fault may target a given TAP device
-  at a time. Injection rejects an existing configured root qdisc. Recovery checks
-  the interface index, VM identity, and netem handle before deleting a qdisc.
+  at a time. Injection rejects configured root shaping (for example HTB).
+  Some libvirt versions install an empty `noqueue` root with a nonzero handle
+  on each new TAP. qtr journals this handle before detaching `noqueue` and
+  restores it on heal, including after a server restart. Recovery checks the
+  interface index, VM identity, and netem handle before deleting a qdisc.
+  qtr uses `tc qdisc add` for both installation and restoration. If a different
+  configured root blocks restoration, inspect `tc -s qdisc show dev <tap>`
+  and resolve the conflict before retrying cleanup. Heal before downgrading
+  to a server that does not restore `noqueue`.
+
+See the [real KVM test](../e2e/network-faults/README.md) for host prerequisites,
+traffic measurements and recovery checks.
 
 ## REST API
 
